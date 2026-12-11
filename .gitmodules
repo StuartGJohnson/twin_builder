@@ -1,6 +1,3 @@
-[submodule "src/point_lio_ros2"]
-	path = src/point_lio_ros2
-	url = git@github.com:dfloreaa/point_lio_ros2.git
 [submodule "src/unilidar_sdk2"]
 	path = src/unilidar_sdk2
 	url = git@github.com:unitreerobotics/unilidar_sdk2.git
