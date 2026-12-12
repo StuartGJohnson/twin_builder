@@ -1,0 +1,43 @@
+\chapter{Mesh extraction}
+\label{ch:meshing}
+
+\section{From Route 2: TSDF fusion}
+All returns, placed with the refined spline, are fused into a truncated signed
+distance field \citep{vizzo2022vdbfusion}: voxel size 0.02\,m, truncation 0.06\,m.
+For each return, voxels along its ray within the truncation band of the endpoint are
+updated with the signed distance along the ray, weighted by $1/\sigma_{n,i}^2$, and
+voxels between the origin and the band are carved (set to the truncation value with
+a small weight). Returns labelled dynamic or outlier are excluded. Marching cubes on
+the zero level set gives the mesh. This is the baseline output and the reference
+against which Route~3 is judged.
+
+\section{From Route 3: marching cubes on the neural SDF}
+$f$ is evaluated on a 0.02\,m grid in blocks around neural points, and marching cubes
+extracts the zero level set. Each vertex is kept only where
+\begin{itemize}
+  \item at least one neural point lies within $r_q$ (the field is defined there), and
+  \item the summed observation count of its neighbours exceeds 20 (the field is
+        supported by data).
+\end{itemize}
+Connected components with fewer than 100 faces are removed. Normals come from
+$\nabla f$.
+
+\section{Hybrid output}
+In non-planar-only mode (\cref{sec:sdf-schedule}), planar regions are meshed from the
+Route~2 plane map, each planar leaf voxel contributing its support polygon, and the
+rest from Route~3. Seams are closed by meshing the union with the TSDF of the
+planar returns. \open{Is a hybrid mesh needed in v1, or is the full Route~3 mesh
+sufficient?}
+
+\section{Output format}
+PLY with per-vertex position, normal, confidence (normalised observation count) and
+source session.
+
+\begin{implbox}[meshing]
+\textbf{Libraries:} VDBFusion or Open3D for the TSDF; \texttt{skimage.measure.marching\_cubes}
+or the Open3D equivalent.\\[2pt]
+\textbf{Parameters:} voxel 0.02\,m; truncation 0.06\,m; count threshold 20; minimum
+component 100 faces.\\[2pt]
+\textbf{Tests:} TSDF mesh of the synthetic room within 1\,cm Chamfer distance of the
+ground truth at known poses; Route~3 mesh has no faces in unobserved space.
+\end{implbox}

@@ -1,0 +1,55 @@
+% twin_builder: mathematical specification for direct lidar reconstruction
+% Build: pdflatex main -> bibtex main -> pdflatex main -> pdflatex main
+\documentclass[11pt,a4paper]{report}
+
+\input{preamble}
+
+\title{\textbf{twin\_builder}\\[4pt]
+  \large Direct 3D reconstruction from continuous-time lidar and IMU data\\
+  Mathematical specification, version 0.2 (draft)}
+\author{Stuart Johnson \and Claude Opus 5.5}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This document specifies the mathematics of an offline pipeline that reconstructs
+a 3D scene model directly from per-point timestamped lidar returns and IMU data
+recorded with a Unitree L2. The scene surface and a continuous-time trajectory
+are estimated jointly against every raw return, rather than accumulating points
+from a frame-based odometry. Two surface models share one trajectory model:
+local planes (Route~2) and a neural signed distance field (Route~3).
+Each chapter ends with an implementation box (inputs, outputs, parameters, tests)
+intended for direct use by an implementer. Assumptions are marked
+\textcolor{Bittersweet}{\textbf{[A$n$]}} and open questions
+\textcolor{Purple}{\textbf{[Q$n$]}}; both are listed at the end.
+\end{abstract}
+
+\tableofcontents
+
+\input{chapters/01_overview}
+\input{chapters/02_conventions}
+\input{chapters/03_sensor_data}
+\input{chapters/04_trajectory}
+\input{chapters/05_initialisation}
+\input{chapters/06_consistency}
+\input{chapters/07_route2_planes}
+\input{chapters/08_route3_sdf}
+\input{chapters/09_multisession}
+\input{chapters/10_meshing}
+\input{chapters/11_evaluation}
+\input{chapters/12_synthetic}
+
+\appendix
+\input{chapters/A_library_mapping}
+\input{chapters/B_future}
+
+\chapter*{Assumptions and open questions}
+\addcontentsline{toc}{chapter}{Assumptions and open questions}
+\listofassumptions
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\end{document}

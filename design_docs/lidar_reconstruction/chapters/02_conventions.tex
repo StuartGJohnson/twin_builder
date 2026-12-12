@@ -1,0 +1,194 @@
+\chapter{Conventions}
+\label{ch:conventions}
+
+Most defects in this kind of software are convention mismatches: a transform
+inverted, a perturbation applied on the wrong side, a quaternion read in the wrong
+order. This chapter fixes every convention once. All later chapters, and all code,
+follow it. Where a library differs, the code converts at the library boundary.
+
+\section{Frames}
+\label{sec:frames}
+\begin{description}[style=nextline]
+  \item[$\W$ (world)] Gravity-aligned, $+z$ up. Origin and yaw are fixed by the body
+        pose at the first trajectory knot of the session (\cref{sec:gauge}).
+  \item[$\B$ (body)] The IMU frame of the L2. All trajectory poses are body poses.
+  \item[$\Lf$ (lidar)] The L2 point-cloud frame as defined by Unitree: origin at the
+        centre of the bottom mounting surface, $+x$ opposite the cable outlet,
+        $+y$ obtained by rotating $+x$ by $90^\circ$ counter-clockwise about $+z$,
+        $+z$ perpendicular to the mounting surface.
+\end{description}
+Multi-session work (\cref{ch:multisession}) adds one world frame per session,
+$\W_s$, related to a common map frame $\mathcal{M}$ by $\Tf{\mathcal{M}}{\W_s}$.
+
+\section{Transforms}
+\label{sec:transforms}
+$\Tf{A}{B}\in\SE$ maps coordinates expressed in frame $B$ to coordinates in frame $A$:
+\begin{equation}
+  \vect{x}_A = \Tf{A}{B}\,\vect{x}_B = \Rf{A}{B}\,\vect{x}_B + \pf{A}{A}{B},
+  \qquad
+  \Tf{A}{B} = \begin{bmatrix}\Rf{A}{B} & \pf{A}{A}{B}\\ \vect{0}^\top & 1\end{bmatrix}.
+  \label{eq:transform}
+\end{equation}
+$\pf{A}{A}{B}$ is the position of the origin of $B$ relative to the origin of $A$,
+expressed in $A$. Subscripts chain: $\Tf{A}{C}=\Tf{A}{B}\Tf{B}{C}$, and
+$\Tf{B}{A}=\Tf{A}{B}^{-1}$. A trajectory pose is $\Tf{\W}{\B}(t)$, which is the
+convention of \texttt{gtsam::Pose3} for a body pose in the world.
+
+A lidar return $\vect{x}_{\Lf,i}$ measured at time $t_i$ is placed in the world by
+\begin{equation}
+  \vect{x}_{\W,i} = \Tf{\W}{\B}(t_i)\,\Tf{\B}{\Lf}\,\vect{x}_{\Lf,i}.
+  \label{eq:point-to-world}
+\end{equation}
+
+\section{Lie groups}
+\label{sec:lie}
+\paragraph{Tangent vectors.} A tangent vector of $\SE$ is ordered rotation first,
+$\vect{\xi}=[\vect{\phi}^\top,\ \vect{\rho}^\top]^\top\in\R^6$, as in GTSAM.
+The hat operator is
+\begin{equation}
+  \vect{\xi}^\wedge = \begin{bmatrix}\skewm{\vect{\phi}} & \vect{\rho}\\ \vect{0}^\top & 0\end{bmatrix},
+  \qquad
+  \skewm{\vect{a}}\vect{b} = \vect{a}\times\vect{b}.
+\end{equation}
+$\Exp:\R^6\to\SE$ and $\Log:\SE\to\R^6$ denote the exponential and logarithm maps
+composed with hat and vee; on $\SO$ they act on $\vect{\phi}\in\R^3$.
+
+\paragraph{Perturbations are on the right.} A pose is updated by
+\begin{equation}
+  \mat{T}\oplus\vect{\xi} = \mat{T}\,\Exp(\vect{\xi}),
+  \qquad
+  \mat{T}_2\ominus\mat{T}_1 = \Log\!\left(\mat{T}_1^{-1}\mat{T}_2\right),
+  \label{eq:right-perturbation}
+\end{equation}
+so $\vect{\xi}$ is expressed in the body frame of $\mat{T}$. All Jacobians in this
+document are with respect to right perturbations. This matches GTSAM's
+\texttt{retract}/\texttt{localCoordinates} when Pose3 uses the exponential map
+as its retraction. \assume{GTSAM is built with \texttt{GTSAM\_POSE3\_EXPMAP=ON} and
+\texttt{GTSAM\_ROT3\_EXPMAP=ON} (the default in GTSAM~4.2); the build must check this.}
+
+\paragraph{Rotation Jacobians.} With $\theta=\norm{\vect{\phi}}$, the right Jacobian of
+$\SO$ is
+\begin{equation}
+  \mat{J}_r(\vect{\phi}) = \mat{I}
+   - \frac{1-\cos\theta}{\theta^2}\skewm{\vect{\phi}}
+   + \frac{\theta-\sin\theta}{\theta^3}\skewm{\vect{\phi}}^2,
+  \label{eq:right-jacobian}
+\end{equation}
+satisfying $\Exp(\vect{\phi}+\delta\vect{\phi})\approx\Exp(\vect{\phi})\Exp(\mat{J}_r(\vect{\phi})\delta\vect{\phi})$.
+Use the series $\mat{J}_r\approx\mat{I}-\tfrac12\skewm{\vect{\phi}}$ for $\theta<10^{-6}$.
+The adjoint of $\mat{T}=(\mat{R},\vect{p})$ in this ordering is
+\begin{equation}
+  \Ad_{\mat{T}} = \begin{bmatrix}\mat{R} & \mat{0}\\ \skewm{\vect{p}}\mat{R} & \mat{R}\end{bmatrix},
+  \qquad
+  \mat{T}\Exp(\vect{\xi})\mat{T}^{-1}=\Exp(\Ad_{\mat{T}}\vect{\xi}).
+\end{equation}
+
+\section{Quaternions}
+\label{sec:quaternions}
+Quaternions are Hamilton, unit norm, and written $q=(w,x,y,z)$ in this document,
+matching \texttt{gtsam::Rot3::Quaternion(w,x,y,z)}. Storage orders differ by library
+and must be converted explicitly at every boundary:
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+Source & Order \\
+\midrule
+This document, GTSAM constructor & $w,x,y,z$ \\
+ROS messages (\texttt{geometry\_msgs/Quaternion}) & fields $x,y,z,w$ \\
+Eigen \texttt{coeffs()} storage & $x,y,z,w$ (constructor takes $w,x,y,z$) \\
+PyTorch / PyPose \texttt{SO3} & $x,y,z,w$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+The L2 ROS~2 driver fills \texttt{sensor\_msgs/Imu.orientation} as
+$(x,y,z,w)=(q_0,q_1,q_2,q_3)$ but publishes its TF with $w=q_0$; the two disagree,
+so the ordering of the device quaternion is ambiguous. \textbf{The IMU orientation
+field is never used.} Only angular velocity and linear acceleration are inputs.
+
+\section{Time}
+\label{sec:time}
+\begin{itemize}
+  \item Absolute times are stored as signed 64-bit integer nanoseconds,
+        as in the ROS~2 message \texttt{builtin\_interfaces/\allowbreak Time}.
+  \item Computation uses float64 seconds relative to a session epoch $t_0$
+        (the first IMU sample): $\tau=(t-t_0)\cdot10^{-9}$. Float64 seconds since
+        the Unix epoch resolve only $\sim$0.2\,\textmu s, and relative time avoids
+        that loss.
+  \item Each lidar point has its own time $t_i$ (\cref{sec:point-time}).
+        Points are never assigned a common ``scan time''.
+  \item Unknown clock offsets between sensors are explicit state
+        (\cref{sec:clock-model}).
+\end{itemize}
+
+\section{Gravity and the IMU measurement model}
+\label{sec:gravity}
+The world gravity vector is $\g_\W=(0,0,-g)^\top$ with $g=9.80665\,\mathrm{m/s^2}$
+unless a local value is supplied. The accelerometer measures specific force in the
+body frame:
+\begin{align}
+  \tilde{\vect{a}}(t) &= \Rf{\W}{\B}(t)^\top\big(\vect{a}_\W(t)-\g_\W\big) + \vect{b}_a(t) + \vect{n}_a(t),
+  \label{eq:acc-model}\\
+  \tilde{\vect{\omega}}(t) &= \vect{\omega}_\B(t) + \vect{b}_g(t) + \vect{n}_g(t),
+  \label{eq:gyro-model}
+\end{align}
+where $\vect{a}_\W$ is the acceleration of the body origin in $\W$, $\vect{\omega}_\B$
+is the angular velocity of $\B$ relative to $\W$ expressed in $\B$
+($\dot{\mat{R}}_{\W\B}=\Rf{\W}{\B}\skewm{\vect{\omega}_\B}$), $\vect{b}_a,\vect{b}_g$
+are slowly varying biases (random walks), and $\vect{n}_a,\vect{n}_g$ are white noise.
+A stationary, level IMU therefore reads $\tilde{\vect{a}}\approx(0,0,+g)$.
+\assume{The L2 IMU reports angular velocity in rad/s.}
+\open{Does the L2 IMU report linear acceleration in $\mathrm{m/s^2}$ or in units of $g$?
+Settle from a stationary sample bag (norm $\approx9.81$ or $\approx1$).}
+
+\section{Gauge}
+\label{sec:gauge}
+Lidar--inertial estimation is invariant to a global translation and to rotation
+about gravity (4 degrees of freedom). The gauge is fixed by anchoring the first
+knot: its position is zero and its yaw is zero; its roll and pitch remain free
+and are determined by gravity. In GTSAM this is a prior on the first knot with
+large variance on roll and pitch and very small variance on the other four
+components.
+
+\section{Residuals, noise and robust losses}
+\label{sec:residual-notation}
+A residual is $\vect{r}\in\R^m$ with covariance $\mat{\Sigma}$; its squared
+Mahalanobis norm is $\norm{\vect{r}}^2_{\mat{\Sigma}}=\vect{r}^\top\mat{\Sigma}^{-1}\vect{r}$.
+A cost is a sum of robust terms $\sum_k\rho\big(\norm{\vect{r}_k}^2_{\mat{\Sigma}_k}\big)$.
+Losses used, with $s=\norm{\vect{r}}^2_{\mat{\Sigma}}$ and scale $c$:
+\begin{align}
+  \rho_\text{Huber}(s) &= \begin{cases} s & s\le c^2\\ 2c\sqrt{s}-c^2 & s>c^2\end{cases}, &
+  \rho_\text{Cauchy}(s) &= c^2\log\!\left(1+s/c^2\right), &
+  \rho_\text{TLS}(s) &= \min(s,c^2).
+\end{align}
+The truncated least squares loss $\rho_\text{TLS}$ is used only inside graduated
+non-convexity (GNC, \cref{ch:consistency}).
+
+\section{Units and symbols}
+\begin{center}
+\begin{tabularx}{\textwidth}{@{}lXl@{}}
+\toprule
+Symbol & Meaning & Unit \\
+\midrule
+$t,\ \tau$ & absolute time (int64 ns); relative time $\tau=t-t_0$ & ns; s \\
+$\Tf{\W}{\B}(t)$ & body pose at time $t$ & -- \\
+$\Tf{\B}{\Lf}$ & lidar-to-body extrinsic & -- \\
+$\vect{x}_{\Lf,i}$ & $i$-th lidar return in $\Lf$ & m \\
+$t_i$ & time of return $i$ & ns \\
+$\tilde{\vect{\omega}},\ \tilde{\vect{a}}$ & gyro and accelerometer samples & rad/s, m/s$^2$ \\
+$\vect{b}_g,\ \vect{b}_a$ & gyro and accelerometer biases & rad/s, m/s$^2$ \\
+$\delta_{\Lf\B}$ & lidar clock offset relative to IMU clock (\cref{sec:clock-model}) & s \\
+$\vect{\xi}=[\vect{\phi};\vect{\rho}]$ & $\se$ tangent, rotation first & rad, m \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{implbox}[conventions]
+\begin{itemize}
+  \item One module (\texttt{conventions} / \texttt{lie}) implements $\Exp$, $\Log$,
+        $\mat{J}_r$, $\Ad$ and quaternion conversion. Nothing else converts quaternions.
+  \item \textbf{Tests:} $\Log(\Exp(\vect{\xi}))=\vect{\xi}$ for random $\vect{\xi}$
+        including $\theta\to0$ and $\theta\to\pi$; finite-difference check of
+        $\mat{J}_r$ and $\Ad$; round-trip ROS $\leftrightarrow$ GTSAM $\leftrightarrow$
+        PyPose quaternions; GTSAM build flags of \cref{sec:lie} asserted at start-up.
+\end{itemize}
+\end{implbox}

@@ -1,0 +1,223 @@
+\chapter{Continuous-time trajectory}
+\label{ch:trajectory}
+
+The body trajectory $\Tf{\W}{\B}(\tau)$ is a uniform cubic B-spline, split into a
+rotation spline on $\SO$ and a position spline on $\R^3$ \citep{sommer2020spline}.
+The split form is chosen because the accelerometer measures the world-frame
+acceleration of the body origin, which is then simply the second derivative of the
+position spline; a joint $\SE$ spline would couple rotation into translation.
+Every lidar return, every IMU sample and every later stage evaluates this one
+trajectory.
+
+\section{Knots}
+\label{sec:knots}
+Knot $k$ carries a rotation $\mat{R}_k\in\SO$ and a position $\vect{p}_k\in\R^3$ of
+the body in the world. Knot times are uniform,
+\begin{equation}
+  \tau_k = \tau_s + k\,\Delta t,\qquad k=0,\dots,N-1,
+\end{equation}
+with spacing $\Delta t$ (default 0.05\,s, \cref{sec:knot-spacing}). For
+$\tau\in[\tau_k,\tau_{k+1})$ the spline uses the four knots $k-1,\dots,k+2$ and the
+normalised time $u=(\tau-\tau_k)/\Delta t\in[0,1)$. The trajectory is defined on
+$[\tau_1,\tau_{N-2})$, so one knot is placed before the first sample of the session
+and two after the last.
+
+\section{Basis functions}
+The cumulative cubic basis is $\vect{\lambda}(u)=\mat{C}\,[1,\,u,\,u^2,\,u^3]^\top$ with
+\begin{equation}
+  \mat{C}=\frac16\begin{bmatrix}6&0&0&0\\5&3&-3&1\\1&3&3&-2\\0&0&0&1\end{bmatrix},
+  \qquad
+  \begin{aligned}
+    \lambda_1(u)&=\tfrac16\,(5+3u-3u^2+u^3),\\
+    \lambda_2(u)&=\tfrac16\,(1+3u+3u^2-2u^3),\\
+    \lambda_3(u)&=\tfrac16\,u^3,
+  \end{aligned}
+  \label{eq:basis}
+\end{equation}
+and $\lambda_0\equiv1$, $\lambda_4\equiv0$. Time derivatives are
+$\dot\lambda_j=\lambda_j'(u)/\Delta t$ and $\ddot\lambda_j=\lambda_j''(u)/\Delta t^2$, where
+\begin{equation}
+  \lambda_1'=\tfrac12(1-u)^2,\ \ \lambda_2'=\tfrac12(1+2u-2u^2),\ \ \lambda_3'=\tfrac12u^2;\qquad
+  \lambda_1''=u-1,\ \ \lambda_2''=1-2u,\ \ \lambda_3''=u.
+  \label{eq:basis-derivatives}
+\end{equation}
+
+\section{Position}
+With differences $\vect{d}_j=\vect{p}_{k-1+j}-\vect{p}_{k-2+j}$, $j=1,2,3$:
+\begin{align}
+  \vect{p}(\tau) &= \vect{p}_{k-1}+\sum_{j=1}^{3}\lambda_j(u)\,\vect{d}_j
+     = \sum_{j=0}^{3}c_j(u)\,\vect{p}_{k-1+j},\qquad c_j=\lambda_j-\lambda_{j+1},
+  \label{eq:pos-spline}\\
+  \vect{v}(\tau)&=\sum_{j=1}^{3}\dot\lambda_j\,\vect{d}_j,\qquad
+  \vect{a}(\tau)=\sum_{j=1}^{3}\ddot\lambda_j\,\vect{d}_j.
+  \label{eq:pos-derivatives}
+\end{align}
+The knot weights $c_j$ sum to one; $\dot c_j$ and $\ddot c_j$ are the weights in
+$\vect{v}$ and $\vect{a}$.
+
+\section{Rotation}
+With $\vect{\phi}_j=\Log\!\big(\mat{R}_{k-2+j}^\top\mat{R}_{k-1+j}\big)$ and
+$\mat{A}_j=\Exp\!\big(\lambda_j(u)\,\vect{\phi}_j\big)$ for $j=1,2,3$:
+\begin{equation}
+  \mat{R}(\tau)=\mat{R}_{k-1}\,\mat{A}_1\mat{A}_2\mat{A}_3.
+  \label{eq:rot-spline}
+\end{equation}
+The body angular velocity, defined by $\dot{\mat{R}}=\mat{R}\skewm{\vect{\omega}_\B}$,
+follows from the recursion
+\begin{equation}
+  \vect{\omega}^{(0)}=\vect{0},\qquad
+  \vect{\omega}^{(j)}=\mat{A}_j^\top\vect{\omega}^{(j-1)}+\dot\lambda_j\,\vect{\phi}_j,
+  \qquad \vect{\omega}_\B(\tau)=\vect{\omega}^{(3)}.
+  \label{eq:omega-recursion}
+\end{equation}
+Angular acceleration is not needed: the IMU model uses only $\vect{\omega}_\B$ and
+$\vect{a}$, and the lidar lever arm enters through the pose.
+
+\section{World position of a lidar return}
+\label{sec:point-pose}
+Return $i$ (\cref{eq:point-time,eq:clock-offset}) is evaluated at spline time
+$\tau_i=t_i+\delta_{\Lf\B}-t_0$:
+\begin{equation}
+  \vect{q}_i=\Rf{\B}{\Lf}\,\vect{x}_{\Lf,i}+\pf{\B}{\B}{\Lf},
+  \qquad
+  \vect{x}_{\W,i}=\mat{R}(\tau_i)\,\vect{q}_i+\vect{p}(\tau_i).
+  \label{eq:point-world-spline}
+\end{equation}
+The ray origin $\vect{o}_{\W,i}$ is transformed the same way from the approximate
+origin of \cref{sec:geometry}, and $\vect{u}_{\W,i}$, $r_i$ denote the world ray
+direction and range.
+
+\section{Jacobians of a world point}
+\label{sec:point-jacobians}
+All Jacobians use right perturbations (\cref{eq:right-perturbation}).
+
+\paragraph{Position part of the knots.} Knots are stored as \texttt{gtsam::Pose3}.
+With the exponential-map retraction, a perturbation $[\vect{\delta}_m;\vect{\rho}_m]$
+of knot $m$ moves its position by $\mat{R}_m\vect{\rho}_m$ to first order. For
+$m=k-1+j$:
+\begin{equation}
+  \frac{\partial\vect{x}_{\W,i}}{\partial\vect{\rho}_m}=c_j(u_i)\,\mat{R}_m .
+\end{equation}
+
+\paragraph{Rotation part of the knots.} Let $\vect{\varepsilon}$ be the induced right
+perturbation of the interpolated rotation, $\mat{R}(\tau)\leftarrow\mat{R}(\tau)\Exp(\vect{\varepsilon})$.
+Perturbing the two knots $a=k-2+j$ and $b=k-1+j$ of difference $j$ changes it by
+\begin{equation}
+  \delta\vect{\phi}_j=\mat{J}_r^{-1}(\vect{\phi}_j)\big(\vect{\delta}_b-\Exp(\vect{\phi}_j)^\top\vect{\delta}_a\big),
+\end{equation}
+which perturbs $\mat{A}_j$ on the right by
+$\vect{\eta}_j=\lambda_j\,\mat{J}_r(\lambda_j\vect{\phi}_j)\,\delta\vect{\phi}_j$.
+With $\mat{P}_j=\mat{A}_{j+1}\cdots\mat{A}_3$ (so $\mat{P}_3=\mat{I}$ and
+$\mat{P}_0=\mat{A}_1\mat{A}_2\mat{A}_3$),
+\begin{equation}
+  \vect{\varepsilon}=\mat{P}_0^\top\vect{\delta}_{k-1}+\sum_{j=1}^{3}\mat{P}_j^\top\vect{\eta}_j .
+  \label{eq:rot-spline-jacobian}
+\end{equation}
+Collecting the terms of each knot gives $\partial\vect{\varepsilon}/\partial\vect{\delta}_m$
+for the four knots, and
+\begin{equation}
+  \frac{\partial\vect{x}_{\W,i}}{\partial\vect{\varepsilon}}=-\mat{R}(\tau_i)\skewm{\vect{q}_i}.
+\end{equation}
+The inverse right Jacobian is
+$\mat{J}_r^{-1}(\vect{\phi})=\mat{I}+\tfrac12\skewm{\vect{\phi}}
++\big(\tfrac1{\theta^2}-\tfrac{1+\cos\theta}{2\theta\sin\theta}\big)\skewm{\vect{\phi}}^2$.
+
+\paragraph{Clock offset and extrinsic.} With the extrinsic perturbed on the right by
+$[\vect{\phi}_E;\vect{\rho}_E]$:
+\begin{align}
+  \frac{\partial\vect{x}_{\W,i}}{\partial\delta_{\Lf\B}}
+    &=\mat{R}(\tau_i)\big(\vect{\omega}_\B(\tau_i)\times\vect{q}_i\big)+\vect{v}(\tau_i),\\
+  \frac{\partial\vect{x}_{\W,i}}{\partial[\vect{\phi}_E;\vect{\rho}_E]}
+    &=\mat{R}(\tau_i)\big[\,-\Rf{\B}{\Lf}\skewm{\vect{x}_{\Lf,i}}\ \ \ \Rf{\B}{\Lf}\,\big].
+\end{align}
+
+\section{IMU residuals}
+\label{sec:imu-residuals}
+IMU sample $m$ at spline time $\tau_m$ gives, from \cref{eq:acc-model,eq:gyro-model},
+\begin{align}
+  \vect{r}_{g,m}&=\vect{\omega}_\B(\tau_m)+\vect{b}_g(\tau_m)-\tilde{\vect{\omega}}_m,
+  \label{eq:gyro-residual}\\
+  \vect{r}_{a,m}&=\mat{R}(\tau_m)^\top\big(\vect{a}(\tau_m)-\g_\W\big)+\vect{b}_a(\tau_m)-\tilde{\vect{a}}_m,
+  \label{eq:acc-residual}
+\end{align}
+with covariances $(\sigma_g^2/\Delta t_\text{imu})\,\mat{I}$ and
+$(\sigma_a^2/\Delta t_\text{imu})\,\mat{I}$; $\sigma_g,\sigma_a$ are continuous noise
+densities and $\Delta t_\text{imu}$ the sample interval.
+
+\paragraph{Biases.} Biases are piecewise linear in time, with bias knots every
+$\Delta t_b=1$\,s joined by random-walk terms
+\begin{equation}
+  \vect{r}_{b,l}=\vect{b}_{l+1}-\vect{b}_l,\qquad
+  \mat{\Sigma}_b=\sigma_{bw}^2\,\Delta t_b\,\mat{I},
+\end{equation}
+separately for the gyro and the accelerometer.
+
+\paragraph{Jacobians.} Each IMU residual depends on four pose knots and two bias
+knots. Analytic Jacobians follow from \cref{eq:omega-recursion,eq:pos-derivatives}
+as derived by \citet{sommer2020spline}. Alternatively the factor evaluates the spline
+with forward-mode automatic differentiation (dual numbers). Either way, the
+Jacobians are tested against finite differences.
+
+\paragraph{Default noise parameters.}
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Quantity & Default & Unit \\
+\midrule
+Gyro noise density $\sigma_g$ & $10^{-3}$ & rad\,s$^{-1}$\,Hz$^{-1/2}$ \\
+Accelerometer noise density $\sigma_a$ & $10^{-2}$ & m\,s$^{-2}$\,Hz$^{-1/2}$ \\
+Gyro bias walk $\sigma_{bw,g}$ & $10^{-4}$ & rad\,s$^{-2}$\,Hz$^{-1/2}$ \\
+Accelerometer bias walk $\sigma_{bw,a}$ & $10^{-3}$ & m\,s$^{-3}$\,Hz$^{-1/2}$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+\assume{The default IMU noise values, roughly ten times typical MEMS datasheet values to
+absorb vibration and spline model error, are adequate starting points. Re-estimate them
+from a stationary recording (Allan variance) and from residual statistics.}
+
+\section{Priors}
+\begin{itemize}
+  \item Gauge prior on knot 0 (\cref{sec:gauge}).
+  \item Extrinsic $\Tf{\B}{\Lf}$ and clock offset $\delta_{\Lf\B}$ priors
+        (\cref{sec:extrinsic,sec:clock-model}).
+  \item No separate motion prior: the IMU residuals regularise the spline between
+        lidar constraints.
+\end{itemize}
+
+\section{Knot spacing}
+\label{sec:knot-spacing}
+A cubic B-spline with spacing $\Delta t$ represents motion up to roughly
+$1/(2\Delta t)$ in frequency. Handheld motion is mostly below 5\,Hz, with footstep
+transients above. The default $\Delta t=0.05$\,s gives about 3\,200 returns per
+interval.
+\assume{$\Delta t=0.05$\,s suffices for handheld capture; use 0.025\,s on vehicles
+or vibrating mounts. Non-uniform knots \citep{lang2023cocolic} are deferred.}
+
+\section{Fitting a spline to discrete poses}
+\label{sec:spline-fit}
+Stages that produce discrete poses $\mat{T}_s$ at times $\tau_s$ (\cref{ch:consistency})
+convert them to a spline by minimising
+\begin{equation}
+  \sum_s\norm{\Log\!\big(\Tf{\W}{\B}(\tau_s)^{-1}\,\mat{T}_s\big)}^2_{\mat{\Sigma}_s}
+  +\sum_m\Big(\norm{\vect{r}_{g,m}}^2_{\mat{\Sigma}_g}+\norm{\vect{r}_{a,m}}^2_{\mat{\Sigma}_a}\Big),
+\end{equation}
+initialised with each knot set to the nearest sample pose. The IMU terms keep the
+fit physically plausible across gaps and discontinuities.
+
+\begin{implbox}[trajectory]
+\textbf{State:} pose knots \texttt{X(k)} (\texttt{Pose3}); bias knots \texttt{B(l)}
+(\texttt{imuBias::ConstantBias}); \texttt{E} $=\Tf{\B}{\Lf}$ (\texttt{Pose3});
+\texttt{D} $=\delta_{\Lf\B}$ (\texttt{Vector1}).\\[2pt]
+\textbf{Functions:} \texttt{evaluate(tau)} returning
+$(\mat{R},\vect{p},\vect{\omega}_\B,\vect{v},\vect{a})$ and their Jacobians with
+respect to the four knots; \texttt{world\_point(i)} with Jacobians
+(\cref{sec:point-jacobians}); \texttt{fit\_to\_poses} (\cref{sec:spline-fit}).\\[2pt]
+\textbf{Factors:} \texttt{SplineGyroFactor}, \texttt{SplineAccelFactor} (per IMU
+sample, or grouped per knot interval); bias random walk
+(\texttt{BetweenFactor<ConstantBias>}); priors.\\[2pt]
+\textbf{Parameters:} $\Delta t=0.05$\,s, $\Delta t_b=1$\,s, noise densities above.\\[2pt]
+\textbf{Tests:} basis weights sum to one; the position spline reproduces
+constant-velocity motion exactly; \cref{eq:omega-recursion} matches finite
+differences of $\mat{R}(\tau)$; all Jacobians match finite differences; IMU residuals
+vanish on noise-free synthetic data generated from a known spline (\cref{ch:synthetic}).
+\end{implbox}

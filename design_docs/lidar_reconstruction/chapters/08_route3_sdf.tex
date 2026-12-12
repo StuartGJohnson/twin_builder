@@ -1,0 +1,149 @@
+\chapter{Route 3: neural signed distance field}
+\label{ch:route3}
+
+Route~3 represents the scene as a signed distance function $f:\R^3\to\R$ and
+optimises it jointly with a correction to the Route~2 trajectory. It handles curved,
+cluttered and natural surfaces that planes cannot, uses free space directly as a
+smooth loss, and yields a watertight mesh. The representation follows PIN-SLAM's
+neural points \citep{pan2024pinslam}; the code of PIN-SLAM is MIT-licensed and may
+be reused.
+
+\paragraph{Sign convention.} $f>0$ in free space (the sensor side of a surface),
+$f<0$ behind surfaces, $f=0$ on surfaces, $\norm{\nabla f}\approx1$, and $f$ is in metres.
+
+\section{Neural points}
+\label{sec:neural-points}
+The map is a set of neural points $\{(\vect{m}_j,\mat{Q}_j,\vect{z}_j,h_j,c_j)\}$:
+position $\vect{m}_j\in\R^3$ in $\W$, orientation $\mat{Q}_j\in\SO$ (identity at
+creation), feature $\vect{z}_j\in\R^F$ ($F=8$, initialised to zero), home segment
+$h_j$, and observation count $c_j$. Points are created on a voxel grid of spacing
+$v_n$: one point per voxel that contains Route~2 returns, at their mean. Points are
+indexed by a spatial hash on the same grid.
+\assume{$v_n=0.15$\,m balances detail against memory for indoor scenes; outdoor
+scenes may use 0.3\,m.}
+
+\section{Query}
+\label{sec:sdf-query}
+For a query point $\vect{y}$, let $\mathcal{N}(\vect{y})$ be the $K=6$ nearest neural
+points within radius $r_q=2v_n$. Then
+\begin{equation}
+  f(\vect{y})=\sum_{j\in\mathcal{N}(\vect{y})}\beta_j(\vect{y})\;
+     D_\theta\!\Big(\vect{z}_j,\ \mat{Q}_j^\top(\vect{y}-\vect{m}_j)/r_q\Big),
+  \qquad
+  \beta_j=\frac{\norm{\vect{y}-\vect{m}_j}^{-2}}{\sum_{l\in\mathcal{N}}\norm{\vect{y}-\vect{m}_l}^{-2}},
+  \label{eq:sdf-query}
+\end{equation}
+(with $10^{-6}$ added inside the norms). $D_\theta$ is a shared MLP: input $F+3$,
+two hidden layers of 64 units with softplus activation (smooth, so that $\nabla f$ is
+well behaved for the eikonal term), scalar output in metres. If $\mathcal{N}(\vect{y})$
+is empty, $f(\vect{y})$ is undefined and no loss is evaluated there. Expressing the
+offset in the point's own frame $\mat{Q}_j$ lets points be moved rigidly
+(\cref{sec:segment-moves}) without retraining.
+
+\section{Training samples}
+\label{sec:sdf-samples}
+Each return $i$ gives a ray with origin $\vect{o}_i$, unit direction $\vect{u}_i$ and
+range $r_i$ in $\W$, computed with the current trajectory
+(\cref{eq:point-world-spline}), so samples move when poses change. Per ray:
+\begin{itemize}
+  \item \textbf{Surface samples} ($N_s=4$): $\vect{y}=\vect{x}_{\W,i}-\epsilon\,\vect{u}_i$
+        with $\epsilon\sim\mathcal{U}[-b,b]$, $b=0.1$\,m. Target
+        $\ell=\epsilon\cos\gamma_i$, where $\cos\gamma_i=\max\big(|\hat{\vect{n}}^\top\vect{u}_i|,\,0.2\big)$
+        and $\hat{\vect{n}}=\nabla f(\vect{x}_{\W,i})/\norm{\nabla f}$ is held constant
+        (no gradient). This corrects the along-ray distance to a perpendicular one.
+  \item \textbf{Free-space samples} ($N_f=4$): $\vect{y}=\vect{o}_i+s\,\vect{u}_i$ with
+        $s\sim\mathcal{U}[0.3\,\text{m},\ r_i-b]$. The true SDF there lies in
+        $(0,\ r_i-s]$: positive because the ray passed, and at most the distance to the
+        observed return.
+\end{itemize}
+
+\section{Loss}
+\label{sec:sdf-loss}
+All terms are negative log-likelihoods, so that their relative weights have a
+meaning:
+\begin{align}
+  L_\text{surf}&=\sum\rho_\text{Huber}\!\left(\frac{\big(f(\vect{y})-\ell\big)^2}{\sigma_{n,i}^2+\sigma_\ell^2}\right),
+  \qquad \sigma_\ell=0.25\,|\epsilon|\,\text{(label uncertainty)},\\
+  L_\text{free}&=\sum\frac{\big[\max\big(0,\ m_f-f(\vect{y})\big)\big]^2
+     +\big[\max\big(0,\ f(\vect{y})-(r_i-s)\big)\big]^2}{\sigma_f^2},\\
+  L_\text{eik}&=\lambda_e\sum\big(\norm{\nabla f(\vect{y})}-1\big)^2
+     \quad\text{over samples with } |f(\vect{y})|<3b,\\
+  L_\text{feat}&=\lambda_z\sum_j\norm{\vect{z}_j}^2,
+\end{align}
+with $m_f=0.01$\,m and $\sigma_f=0.02$\,m, plus the IMU, bias and prior terms of \cref{ch:trajectory} when poses are free.
+With mini-batches, each data term is scaled by (total count)/(batch count) so the
+batch loss is an unbiased estimate of the full objective. Defaults: $\lambda_e=0.1$
+(per sample, in units of the normalised surface term), $\lambda_z=10^{-4}$.
+\assume{$\lambda_e=0.1$ and the label-uncertainty model are starting values; thin
+structures may need a smaller $\lambda_e$.}
+
+The free-space term is what removes ghost surfaces: a spurious zero crossing that
+other rays pass through incurs $L_\text{free}$ from each of them.
+
+\section{Trajectory correction}
+\label{sec:sdf-poses}
+The Route~2 knots are fixed references $(\mat{R}_k^{(2)},\vect{p}_k^{(2)})$; Route~3
+optimises small corrections $\vect{\zeta}_k=[\vect{\zeta}_{\phi};\vect{\zeta}_{\rho}]\in\R^6$:
+\begin{equation}
+  \mat{R}_k=\mat{R}_k^{(2)}\Exp(\vect{\zeta}_{\phi,k}),\qquad
+  \vect{p}_k=\vect{p}_k^{(2)}+\mat{R}_k^{(2)}\vect{\zeta}_{\rho,k},
+\end{equation}
+and optionally corrections to the bias knots. The spline of \cref{ch:trajectory} is
+implemented in PyTorch (or with PyPose \citep{wang2023pypose} Lie tensors) so that
+gradients flow from $f$ through $\vect{x}_{\W,i}$ to $\vect{\zeta}$. The IMU residuals
+are evaluated in the same framework.
+
+\section{Optimisation schedule}
+\label{sec:sdf-schedule}
+Adam, batches of $2^{14}$ rays drawn uniformly over the session so every knot
+interval is visited:
+\begin{enumerate}
+  \item \textbf{Map warm-up} (3\,000 iterations): poses frozen; features at learning
+        rate $10^{-2}$, decoder at $10^{-3}$.
+  \item \textbf{Joint} (5\,000 iterations): add $\vect{\zeta}$ at $10^{-4}$.
+  \item \textbf{Map polish} (1\,000 iterations): poses frozen again.
+\end{enumerate}
+Observation counts $c_j$ accumulate the number of surface samples that used point
+$j$; they drive mesh masking (\cref{ch:meshing}).
+\assume{Iteration counts and learning rates are starting values for a few-minute
+recording; scale iterations with the number of rays.}
+
+\paragraph{Frozen-decoder mode.} $D_\theta$ is trained once on a clean reference
+recording of a scene type and then frozen; only features and poses are optimised.
+This is faster, more stable, prevents the decoder from absorbing pose error, and
+gives multiple sessions a common decoder.
+
+\paragraph{Non-planar-only mode.} Rays whose returns Route~2 labelled planar inliers
+can be excluded, so that Route~3 models only non-planar regions; the planes of
+Route~2 represent the rest (hybrid output).
+
+\section{Segment moves and merging}
+\label{sec:segment-moves}
+When \cref{ch:consistency} moves segment $S$ by $\mat{T}=(\mat{R}_T,\vect{t}_T)$, every
+neural point with $h_j=S$ moves rigidly: $\vect{m}_j\leftarrow\mat{R}_T\vect{m}_j+\vect{t}_T$,
+$\mat{Q}_j\leftarrow\mat{R}_T\mat{Q}_j$. Points that then share a grid voxel are
+merged: the one with the larger $c_j$ is kept, its feature becomes the
+$c$-weighted mean, and counts add. A local map-only retraining (500 iterations,
+rays near the merged points) follows.
+
+\section{Dense-grid fallback}
+For debugging and as a baseline, $f$ may instead be a sparse voxel grid of SDF values
+at 0.05\,m corners with trilinear interpolation, trained with the same losses and no
+decoder. It needs more memory and gives less smoothing, but has no learned component.
+
+\begin{implbox}[Route 3]
+\textbf{Input:} Route~2 output (spline, returns with labels, planes). \textbf{Output:}
+neural-point map and decoder, corrected spline, per-point observation counts.\\[2pt]
+\textbf{Stack:} PyTorch; spline and IMU terms ported from \cref{ch:trajectory};
+neighbour search by spatial hash on the GPU; PIN-SLAM code as a reference
+implementation.\\[2pt]
+\textbf{Parameters:} $F=8$, $K=6$, $v_n=0.15$\,m, $r_q=2v_n$, MLP $2\times64$ softplus,
+$b=0.1$\,m, $N_s=N_f=4$, $m_f=0.01$\,m, $\sigma_f=0.02$\,m, $\lambda_e=0.1$,
+$\lambda_z=10^{-4}$, schedule of \cref{sec:sdf-schedule}.\\[2pt]
+\textbf{Tests:} on a synthetic sphere and box scene with exact poses, the zero level
+set matches the true surface to below the simulated noise and
+$\norm{\nabla f}\in[0.9,1.1]$ near surfaces; an injected ghost wall (one segment
+offset by 0.1\,m) is removed when free-space loss is on and persists when it is off;
+with poses perturbed by 2\,cm and $0.5^\circ$, the joint phase recovers them to below
+5\,mm and $0.1^\circ$.
+\end{implbox}

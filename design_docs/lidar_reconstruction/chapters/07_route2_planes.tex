@@ -1,0 +1,165 @@
+\chapter{Route 2: continuous-time plane bundle adjustment}
+\label{ch:route2}
+
+Route~2 refines the whole session's spline (and the biases, clock offset and
+extrinsic) so that every return lies on locally planar surfaces. Planes are not
+unknowns: for fixed poses the best plane of a point set has a closed form, so the
+plane can be eliminated and the cost written in terms of the poses alone, as in
+BALM \citep{liu2021balm,liu2023evba}. The difference from BALM and HBA is that each
+return is placed with the spline at its own timestamp rather than with a per-scan
+pose.
+
+\section{Adaptive voxel map}
+\label{sec:adaptive-voxels}
+All returns are placed with the current spline and inserted into an octree-like map
+with root voxel size $s_0$ and up to three subdivisions (minimum $s_0/8$). A voxel
+is \emph{planar} when its weighted covariance (\cref{eq:weighted-cov}) has eigenvalues
+$\lambda_0\le\lambda_1\le\lambda_2$ satisfying
+\begin{equation}
+  n_v\ge 20,\qquad \sqrt{\lambda_0/W_v}<\kappa\,\bar\sigma_v,\qquad \lambda_1/W_v>(s_v/10)^2,
+  \label{eq:planarity}
+\end{equation}
+where $W_v=\sum_i w_i$, $\bar\sigma_v$ is the mean of $\sigma_{n,i}$ in the voxel and
+$\kappa=3$. A non-planar voxel is split into eight children and each child tested
+again; a non-planar voxel at minimum size is labelled \emph{non-planar} and left to
+Route~3. Voxels flagged by free space (\cref{sec:fs-votes}) are excluded.
+
+\section{Cost}
+\label{sec:evm-cost}
+For a planar voxel $v$ with returns $i\in v$, weights $w_i=1/\sigma_{n,i}^2$
+(\cref{eq:normal-variance}, using the voxel's current normal), and world points
+$\vect{x}_i=\vect{x}_{\W,i}(\Theta)$ that depend on the state $\Theta$:
+\begin{equation}
+  \bar{\vect{x}}_v=\frac1{W_v}\sum_{i\in v}w_i\vect{x}_i,\qquad
+  \mat{A}_v=\sum_{i\in v}w_i(\vect{x}_i-\bar{\vect{x}}_v)(\vect{x}_i-\bar{\vect{x}}_v)^\top .
+  \label{eq:weighted-cov}
+\end{equation}
+The weighted sum of squared distances to the best-fitting plane equals the smallest
+eigenvalue of $\mat{A}_v$:
+\begin{equation}
+  e_v(\Theta)=\min_{\norm{\vect{n}}=1,\ d}\ \sum_{i\in v}w_i\big(\vect{n}^\top\vect{x}_i+d\big)^2
+     =\lambda_{\min}\!\big(\mat{A}_v(\Theta)\big).
+  \label{eq:evm}
+\end{equation}
+The Route~2 objective is
+\begin{equation}
+  E(\Theta)=\sum_{v\ \text{planar}}\rho\big(e_v(\Theta)\big)
+  +E_\text{IMU}+E_\text{bias}+E_\text{prior},
+  \label{eq:route2-objective}
+\end{equation}
+with the IMU, bias-walk and prior terms of \cref{ch:trajectory}. The robust loss
+acts per voxel (Huber, scale set so that a voxel with all residuals at $2\sigma$ is
+at the knee). Per-return outliers are removed by the association gate below.
+
+\section{Gradient and Gauss--Newton approximation}
+\label{sec:evm-gradient}
+Let $\vect{n}_v$ be the unit eigenvector of $\lambda_{\min}(\mat{A}_v)$ and
+$e_{v,i}=\vect{n}_v^\top(\vect{x}_i-\bar{\vect{x}}_v)$. Then
+\begin{equation}
+  \frac{\partial e_v}{\partial\vect{x}_i}=2\,w_i\,e_{v,i}\,\vect{n}_v^\top .
+  \label{eq:evm-gradient}
+\end{equation}
+\emph{Proof sketch.} By the envelope theorem the derivative of the minimum equals the
+partial derivative of $\sum_j w_j(\vect{n}^\top(\vect{x}_j-\bar{\vect{x}}))^2$ at the
+optimal $\vect{n}_v$; the term from the dependence of $\bar{\vect{x}}$ on $\vect{x}_i$ is
+proportional to $\sum_j w_j e_{v,j}=0$. $\square$
+
+\Cref{eq:evm-gradient} is exactly the gradient of the point-to-plane cost
+$\sum_i w_i e_{v,i}^2$ with the plane $(\vect{n}_v,\bar{\vect{x}}_v)$ held fixed. Route~2
+therefore uses Gauss--Newton on point-to-plane residuals with planes frozen within
+an inner solve and refitted between solves:
+\begin{equation}
+  r_{v,i}=\sqrt{w_i}\;\vect{n}_v^\top\big(\vect{x}_{\W,i}(\Theta)-\bar{\vect{x}}_v\big),
+  \qquad
+  \frac{\partial r_{v,i}}{\partial\Theta}=\sqrt{w_i}\;\vect{n}_v^\top\frac{\partial\vect{x}_{\W,i}}{\partial\Theta},
+  \label{eq:p2plane}
+\end{equation}
+with $\partial\vect{x}_{\W,i}/\partial\Theta$ from \cref{sec:point-jacobians}. The
+gradient is exact at each refit; only the Hessian omits the curvature from the
+plane's dependence on the points. BALM's second-order Hessian
+\citep{liu2021balm} may replace it later to speed convergence; the
+\texttt{PlaneEVMFactor} of \texttt{gtsam\_points} \citep{gtsam_points} implements that
+Hessian for per-scan poses and can be adapted.
+
+\section{Factor grouping}
+\label{sec:grouping}
+With planes frozen, residuals are independent given the state, so they can be grouped
+freely. A return depends on the four knots of its spline interval plus \texttt{E}
+and \texttt{D}. All returns of one voxel within one knot interval form one factor
+over those six keys. Its linearisation is a quadratic form with 31 columns
+(four knots of 6, \texttt{E} with 6, \texttt{D} with 1), accumulated as
+$\sum_i\mat{J}_i^\top\mat{J}_i$ and $\sum_i\mat{J}_i^\top r_i$; per-return Jacobians
+are never stored. With the extrinsic and clock offset fixed (the default) it has 24
+columns.
+
+To bound cost, each (voxel, knot interval) group keeps at most $n_\text{max}=20$
+returns, chosen uniformly at random once per refit; all returns are used for plane
+fitting.
+
+\section{Association and gating}
+After each refit, a return is associated with the planar leaf voxel that contains it.
+It is rejected when $|e_{v,i}|>3\sigma_{n,i}$ in the inner solve (gate re-evaluated at
+each refit), when its incidence angle exceeds $80^\circ$, or when its voxel is
+flagged by free space.
+
+\section{Free-space votes}
+\label{sec:fs-votes}
+Each planar voxel's plane is bounded by its voxel and by its support: the set of
+0.1\,m sub-cells that contain at least one of its returns. A ray $(\vect{o},\vect{u},r)$
+crosses planar voxel $v$ illegally when the intersection
+$s^\ast=\vect{n}_v^\top(\bar{\vect{x}}_v-\vect{o})/\vect{n}_v^\top\vect{u}$ satisfies
+$0<s^\ast<r-m$ (margin as in \cref{eq:fs-violation}) and the point
+$\vect{o}+s^\ast\vect{u}$ lies in an occupied sub-cell of $v$. Rays are traversed with
+a 3D DDA over the voxel map using a subsample of returns (one per 0.1\,m voxel per
+knot interval). For each voxel:
+\begin{equation}
+  \text{through}_v=\#\{\text{illegal crossings}\},\qquad
+  \text{hit}_v=\#\{\text{returns in }v\},\qquad
+  f_v=\frac{\text{through}_v}{\text{through}_v+\text{hit}_v}.
+\end{equation}
+A voxel with $f_v>0.1$ and $\text{through}_v\ge 20$ is \emph{flagged}. Its returns are
+split by segment. If one segment contributes most of the flagged voxels' returns
+across the map (more than half of its own voxels flagged), that segment is sent back
+to \cref{ch:consistency} for re-registration. Otherwise the voxel is treated as
+transient (a moving object or a changed scene) and its returns are labelled
+\emph{dynamic} and excluded.
+\assume{A 10\% through-ray fraction separates ghosts and moving objects from thin or
+partly transparent static structure; to be tuned.}
+
+\section{Solver schedule}
+\label{sec:route2-schedule}
+\begin{enumerate}
+  \item Coarse to fine over root voxel sizes $s_0\in\{2,\,1,\,0.5\}$\,m.
+  \item At each size, \emph{outer rounds}: place all returns with the current spline,
+        rebuild the adaptive map, refit planes, update weights, evaluate free-space
+        votes (every second round), and re-associate.
+  \item \emph{Inner solve}: three Levenberg--Marquardt iterations on
+        \cref{eq:route2-objective} with planes frozen.
+  \item Stop the outer rounds when the largest knot update is below 1\,mm and
+        $0.01^\circ$ or after 10 rounds.
+  \item Free the extrinsic and clock offset only at the finest size, and only when
+        the recording's rotation excitation (the smallest eigenvalue of
+        $\sum\vect{\omega}\vect{\omega}^\top$ over the session) exceeds a threshold.
+\end{enumerate}
+
+\section{Output}
+\begin{itemize}
+  \item Refined spline, bias knots, $\delta_{\Lf\B}$, $\Tf{\B}{\Lf}$.
+  \item The final adaptive plane map (centres, normals, extents, residual RMS).
+  \item Per-return labels: planar inlier, non-planar, outlier, dynamic.
+  \item All returns placed in $\W$ with the refined spline (input to meshing and Route~3).
+\end{itemize}
+
+\begin{implbox}[Route 2]
+\textbf{Factors:} \texttt{SplinePointPlaneFactor} (four knots, optional \texttt{E},
+\texttt{D}; holds a frozen plane and a list of returns), plus the trajectory factors
+of \cref{ch:trajectory}.\\[2pt]
+\textbf{Parameters:} $s_0$ schedule $\{2,1,0.5\}$\,m; 3 subdivisions; planarity
+(\cref{eq:planarity}, $\kappa=3$); $n_\text{max}=20$; gate $3\sigma$; free-space
+thresholds 0.1 and 20; stopping 1\,mm, $0.01^\circ$, 10 rounds.\\[2pt]
+\textbf{Tests:} \cref{eq:evm-gradient} matches finite differences of \cref{eq:evm};
+on the synthetic room, starting from the initialiser, plane RMS converges to the
+simulated noise ($\pm10\%$) and trajectory error to below 1\,cm; with a ghost segment
+injected after consistency, the segment is flagged by free space; synthetic moving
+box is labelled dynamic.
+\end{implbox}

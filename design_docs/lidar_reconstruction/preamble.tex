@@ -1,0 +1,71 @@
+% ---------------------------------------------------------------------------
+% Packages (all in a standard TeX Live / MiKTeX install)
+% ---------------------------------------------------------------------------
+\usepackage[margin=25mm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{bm}
+\usepackage{booktabs,tabularx,longtable}
+\usepackage{enumitem}
+\usepackage[dvipsnames]{xcolor}
+\usepackage[most]{tcolorbox}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[colorlinks=true,linkcolor=NavyBlue,citecolor=ForestGreen,urlcolor=NavyBlue]{hyperref}
+\usepackage[nameinlink,capitalise]{cleveref}
+
+\setlist{itemsep=2pt,topsep=4pt}
+\numberwithin{equation}{chapter}
+
+% ---------------------------------------------------------------------------
+% Assumptions and open questions
+%   \assume{text}  a stated assumption the spec relies on
+%   \open{text}    a question to be settled (usually from a sample bag)
+% Both are listed at the end of the document. Grep for \assume / \open.
+% ---------------------------------------------------------------------------
+\newcounter{assumption}
+\newcounter{openq}
+\makeatletter
+\newcommand{\listofassumptions}{\@starttoc{loa}}
+\makeatother
+\newcommand{\assume}[1]{%
+  \refstepcounter{assumption}%
+  \textcolor{Bittersweet}{\textbf{[A\theassumption]}~#1}%
+  \addcontentsline{loa}{section}{\protect\textbf{A\theassumption}~#1}}
+\newcommand{\open}[1]{%
+  \refstepcounter{openq}%
+  \textcolor{Purple}{\textbf{[Q\theopenq]}~#1}%
+  \addcontentsline{loa}{section}{\protect\textbf{Q\theopenq}~#1}}
+
+% ---------------------------------------------------------------------------
+% Implementation box, placed at the end of each chapter
+% ---------------------------------------------------------------------------
+\newtcolorbox{implbox}[1][]{colback=gray!5,colframe=gray!60,
+  fonttitle=\bfseries,title={Implementation: #1},breakable}
+
+% ---------------------------------------------------------------------------
+% Notation macros (see the conventions chapter)
+% ---------------------------------------------------------------------------
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\SO}{\mathrm{SO}(3)}
+\newcommand{\SE}{\mathrm{SE}(3)}
+\newcommand{\so}{\mathfrak{so}(3)}
+\newcommand{\se}{\mathfrak{se}(3)}
+\newcommand{\vect}[1]{\bm{#1}}              % vector
+\newcommand{\mat}[1]{\mathbf{#1}}           % matrix
+\newcommand{\Tf}[2]{\mat{T}_{#1#2}}         % transform from frame #2 to frame #1
+\newcommand{\Rf}[2]{\mat{R}_{#1#2}}         % rotation from frame #2 to frame #1
+\newcommand{\pf}[3]{\vect{p}^{#1}_{#2#3}}   % position of #3 origin w.r.t. #2, in #1
+\newcommand{\Exp}{\operatorname{Exp}}
+\newcommand{\Log}{\operatorname{Log}}
+\newcommand{\Ad}{\operatorname{Ad}}
+\newcommand{\skewm}[1]{\left[#1\right]_{\times}}
+\newcommand{\norm}[1]{\left\lVert#1\right\rVert}
+\newcommand{\ip}[2]{\left\langle#1,#2\right\rangle}
+\newcommand{\W}{\mathcal{W}}                % world frame
+\newcommand{\B}{\mathcal{B}}                % body (= IMU) frame
+\newcommand{\Lf}{\mathcal{L}}               % lidar frame
+\newcommand{\g}{\vect{g}}
+\newcommand{\diag}{\operatorname{diag}}
+\newcommand{\E}{\mathbb{E}}
+\DeclareMathOperator*{\argmin}{arg\,min}

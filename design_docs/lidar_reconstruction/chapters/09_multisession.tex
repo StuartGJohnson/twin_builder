@@ -1,0 +1,50 @@
+\chapter{Multi-session compositing}
+\label{ch:multisession}
+
+Several recordings of one site are combined into one model. Each session keeps its
+own trajectory and sensor states; the sessions share one map.
+
+\section{States}
+Session $s$ has its own world frame $\W_s$ (gauge of \cref{sec:gauge}), spline,
+bias knots and clock offset $\delta_{\Lf\B,s}$. The lidar--IMU extrinsic is shared
+when the rig is unchanged. A common map frame $\mathcal{M}$ is defined by the first
+session ($\Tf{\mathcal{M}}{\W_1}=\mat{I}$); every other session adds an unknown
+$\Tf{\mathcal{M}}{\W_s}$. A return of session $s$ is placed by
+\begin{equation}
+  \vect{x}_{\mathcal{M},i}=\Tf{\mathcal{M}}{\W_s}\,\Tf{\W_s}{\B}(\tau_i)\,\Tf{\B}{\Lf}\,\vect{x}_{\Lf,i}.
+\end{equation}
+Between sessions only rotation about gravity and translation are unknown, but the
+full $\SE$ transform is estimated and gravity alignment is checked as a test.
+
+\section{Placing a new session}
+\begin{enumerate}
+  \item Run ingest, initialisation and consistency on the new session alone.
+  \item Coarse placement: global registration (FPFH and TEASER++, \cref{sec:hypotheses})
+        of the new session's cloud, downsampled to 0.2\,m, against the existing map;
+        or a manual placement from the user if registration fails.
+  \item Joint consistency: the segments of all sessions enter one robust pose graph
+        (\cref{sec:pose-graph}). Cross-session pairs are candidates like any
+        non-adjacent pair; a session is simply a chain of segments with no trusted
+        edge to the others.
+  \item Joint refinement with Route~2 and then Route~3, with planes and neural points
+        shared across sessions.
+\end{enumerate}
+
+\section{Append mode}
+To keep earlier results stable, sessions already in the map can be frozen: their
+splines are constants, and only the new session's states and the shared map are
+optimised. Full joint refinement is used when sessions are recorded together.
+
+\section{Scene changes}
+Objects moved between sessions appear as free-space conflicts between sessions.
+They are detected by the votes of \cref{sec:fs-votes} computed per session pair.
+\open{Policy for scene changes between sessions: keep the latest session's state,
+keep the static intersection, or keep per-session layers?}
+
+\begin{implbox}[multi-session]
+\textbf{Input:} per-session outputs of \cref{ch:sensor,ch:init,ch:consistency}.
+\textbf{Output:} $\Tf{\mathcal{M}}{\W_s}$, refined per-session splines, joint map.\\[2pt]
+\textbf{Tests:} two synthetic sessions of one scene, the second started at an
+unknown pose: recovered transform within 1\,cm and $0.1^\circ$; merged plane RMS equal
+to single-session RMS.
+\end{implbox}

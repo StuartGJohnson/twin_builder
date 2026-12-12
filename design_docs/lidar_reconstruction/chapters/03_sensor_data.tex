@@ -1,0 +1,178 @@
+\chapter{Sensor and data model}
+\label{ch:sensor}
+
+This chapter defines what is recorded, how every lidar return gets an absolute
+timestamp, the lidar--IMU extrinsic, the clock model and the per-return noise
+model. Facts about the driver are taken from Unitree's \texttt{unilidar\_sdk2}
+v2.0.10 (headers and ROS~2 node) \citep{unitree_sdk2}; facts about the sensor from
+the L2 product page \citep{unitree_l2}.
+
+\section{The Unitree L2}
+\begin{center}
+\begin{tabularx}{\textwidth}{@{}llX@{}}
+\toprule
+Property & Value & Consequence \\
+\midrule
+Effective point rate & 64\,000 pts/s & 1\,300--3\,200 returns per 20--50\,ms \\
+Horizontal / mirror rate & 5.55\,Hz / 216\,Hz & one sweep takes 180\,ms, so per-point time is essential \\
+Field of view & $360^\circ\times96^\circ$ & floor and ceiling visible \\
+Range & 30\,m at 90\%, 15\,m at 10\% & indoor and near outdoor \\
+Range accuracy & $\le$2.0\,cm (resolution 4.5\,mm) & floor on achievable surface thickness \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\section{Recorded data}
+\label{sec:recorded}
+The recording rig runs the Unitree ROS~2 driver and \texttt{ros2 bag record};
+nothing else runs during capture except a health check (\cref{sec:health}).
+Processing reads the bag files directly and does not need a ROS installation.
+\assume{Bags use the MCAP storage plugin; readers exist without ROS (e.g.\ the
+\texttt{mcap} and \texttt{rosbags} Python packages), licences to be confirmed in
+\cref{app:library}.}
+
+\begin{center}
+\begin{tabularx}{\textwidth}{@{}llX@{}}
+\toprule
+Topic (default) & Type & Content used \\
+\midrule
+\texttt{unilidar/cloud} & \texttt{sensor\_msgs/PointCloud2} &
+  header.stamp; per point \texttt{x,y,z,intensity} (float32), \texttt{ring} (uint16),
+  \texttt{time} (float32, s, relative to header.stamp) in frame $\Lf$ \\
+\texttt{unilidar/imu} & \texttt{sensor\_msgs/Imu} &
+  header.stamp, \texttt{angular\_velocity}, \texttt{linear\_acceleration} in frame $\B$.
+  Orientation is ignored (\cref{sec:quaternions}). \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\open{IMU sample rate of the L2 (estimate from a sample bag).}
+
+\section{Per-point time}
+\label{sec:point-time}
+The driver assembles a cloud from \texttt{cloud\_scan\_num} packets (default 18) of
+at most 300 returns each. Within a packet, returns are spaced by the packet's
+\texttt{time\_increment}. The absolute time of return $i$ in a cloud with header
+stamp $t_c$ is
+\begin{equation}
+  t_i = t_c + \lfloor 10^9\,\Delta t_i \rceil,
+  \label{eq:point-time}
+\end{equation}
+where $\Delta t_i$ is the point's \texttt{time} field and $\lfloor\cdot\rceil$ rounds
+to the nearest nanosecond.
+\assume{In the assembled cloud the \texttt{time} field is relative to the cloud
+header stamp, as the SDK header comment states, and not to its own packet's start.
+The ingest stage verifies that $t_i$ is non-decreasing within and across clouds.}
+
+\paragraph{Stamp source.} The driver parameter \texttt{use\_system\_timestamp}
+(default \texttt{true}) selects the cloud stamp:
+\begin{itemize}
+  \item \texttt{true}: $t_c$ is the host clock at parse time minus the scan period.
+        It includes transport latency and scheduling jitter.
+  \item \texttt{false}: $t_c$ is the lidar hardware timestamp of the packet.
+\end{itemize}
+\textbf{Recommendation:} record with \texttt{use\_system\_timestamp:=false}, so that
+point times come from the sensor clock. Host-clock jitter of even 1\,ms moves a
+point at 10\,m by several millimetres under normal handheld rotation.
+\open{With \texttt{use\_system\_timestamp:=false}, are IMU stamps also from the
+lidar hardware clock? (The IMU stamp is set inside the closed-source SDK library.)
+Check in a sample bag that IMU and cloud stamps advance on the same clock.}
+
+\section{Clock model}
+\label{sec:clock-model}
+The IMU clock is the reference. Lidar times are corrected by an offset
+$\delta_{\Lf\B}$ that is estimated with the trajectory:
+\begin{equation}
+  t_i^{\B} = t_i + \delta_{\Lf\B}.
+  \label{eq:clock-offset}
+\end{equation}
+$\delta_{\Lf\B}$ is constant per session with a zero-mean Gaussian prior
+($\sigma=5$\,ms). If both streams use the hardware clock, it is expected to be
+near zero and is kept as a check. A linear drift term is not modelled in v1.
+\assume{Clock drift between lidar and IMU over one session is below 0.1\,ms.}
+
+\section{Lidar--IMU extrinsic}
+\label{sec:extrinsic}
+Unitree specifies the IMU axes as parallel to the lidar axes, with the IMU origin
+at $\pf{\Lf}{\Lf}{\B}=(-0.007698,\,-0.014655,\,0.00667)^\top$\,m. Hence
+\begin{equation}
+  \Tf{\B}{\Lf} = \Tf{\Lf}{\B}^{-1} = \begin{bmatrix}\mat{I} & \pf{\B}{\B}{\Lf}\\ \vect{0}^\top & 1\end{bmatrix},
+  \qquad
+  \pf{\B}{\B}{\Lf}=-\pf{\Lf}{\Lf}{\B}=(0.007698,\ 0.014655,\ -0.00667)^\top\,\text{m}.
+  \label{eq:extrinsic}
+\end{equation}
+This agrees with the TF the ROS~2 driver publishes from \texttt{unilidar\_imu} to
+\texttt{unilidar\_lidar}. $\Tf{\B}{\Lf}$ is used as a prior (rotation $\sigma=0.5^\circ$,
+translation $\sigma=5$\,mm) and refined only when a recording contains rotation
+about all three axes.
+
+\section{Sensor geometry}
+\label{sec:geometry}
+The SDK converts each raw return to $\Lf$ with a per-packet calibration
+(\texttt{LidarCalibParam}). For return $j$ of a packet with raw range $m_j$ (mm),
+mirror angle $\alpha_j$ and horizontal angle $\theta_j$ (both advancing by fixed steps
+per return, plus calibrated biases):
+\begin{align}
+  r_j &= s_r\,(m_j + b_r), \\
+  A &= (-\cos\beta\sin\xi + \sin\beta\cos\xi\sin\alpha_j)\,r_j + d_b, \nonumber\\
+  B &= \cos\alpha_j\cos\xi\,r_j, \nonumber\\
+  C &= (\sin\beta\sin\xi + \cos\beta\cos\xi\sin\alpha_j)\,r_j, \nonumber\\
+  \vect{x}_{\Lf,j} &= \big(\cos\theta_j A - \sin\theta_j B,\ \ \sin\theta_j A + \cos\theta_j B,\ \ C + d_a\big)^\top,
+  \label{eq:l2-geometry}
+\end{align}
+with range scale $s_r$, range bias $b_r$, mirror tilt angles $\beta,\xi$ and axis
+offsets $d_a,d_b$ from the packet. The PointCloud2 message carries only
+$\vect{x}_{\Lf,j}$, so v1 does not refine these intrinsics. The ray origin is not
+the frame origin: it lies on the mirror, about $d_a,d_b$ away.
+For the free-space terms the ray origin is approximated by the point
+$(\cos\theta_j\,d_b,\ \sin\theta_j\,d_b,\ d_a)$, with $\theta_j$ recovered as the
+$\operatorname{atan2}$ of the return's horizontal direction.
+\assume{The approximate ray origin is within 1\,cm of the true mirror point.}
+\open{Record raw packets as well (custom recorder node) to enable intrinsic
+calibration in a later version?}
+
+\section{Per-return noise model}
+\label{sec:noise}
+Let $\vect{u}_i$ be the unit ray direction and $r_i$ the range of return $i$. Its
+covariance in $\Lf$ separates range and pointing error:
+\begin{equation}
+  \mat{\Sigma}_i = \sigma_r^2\,\vect{u}_i\vect{u}_i^\top
+    + \sigma_\perp^2 r_i^2\left(\mat{I}-\vect{u}_i\vect{u}_i^\top\right).
+  \label{eq:point-cov}
+\end{equation}
+Against a surface with unit normal $\vect{n}$, the variance along the normal is
+\begin{equation}
+  \sigma_{n,i}^2 = \vect{n}^\top\mat{\Sigma}_i\vect{n}
+   = \sigma_r^2\cos^2\gamma_i + \sigma_\perp^2 r_i^2\sin^2\gamma_i,
+  \qquad \cos\gamma_i = |\vect{n}^\top\vect{u}_i|,
+  \label{eq:normal-variance}
+\end{equation}
+where $\gamma_i$ is the incidence angle. This weights every surface residual in
+\cref{ch:route2,ch:route3}, so that grazing and distant returns count less, and it
+is the ``sensor model'' that keeps scattering effects out of the surface model.
+Initial values: $\sigma_r=1$\,cm, $\sigma_\perp=1.5$\,mrad.
+\assume{$\sigma_r=1$\,cm (from the 2\,cm accuracy figure) and $\sigma_\perp=1.5$\,mrad
+(beam divergence) as starting values; both are re-estimated from residuals.}
+Returns with $\gamma_i>80^\circ$ or with range below a self-occlusion radius
+(default 0.3\,m) are discarded at ingest.
+
+\section{Capture health check}
+\label{sec:health}
+The recorder reports, once per second: point rate, IMU rate, maximum gap in each
+stream, packet loss counters and the driver's dirty-cover percentage. A recording
+is flagged if any rate drops below 90\% of nominal or a gap exceeds 50\,ms.
+
+\begin{implbox}[ingest]
+\textbf{Input:} one or more bag directories. \textbf{Output:} per session,
+\begin{itemize}
+  \item \texttt{points}: $t_i$ (int64 ns), $\vect{x}_{\Lf,i}$ (float32$\times$3),
+        intensity (uint8), ring (uint16), sorted by $t_i$;
+  \item \texttt{imu}: $t$ (int64 ns), $\tilde{\vect{\omega}}$, $\tilde{\vect{a}}$ (float64$\times$3), sorted;
+  \item metadata: $t_0$, $\Tf{\B}{\Lf}$, stamp source, detected rates.
+\end{itemize}
+Stored as Parquet or NPZ so later stages never touch the bag.\\[2pt]
+\textbf{Parameters:} topic names; min range (0.3\,m); max range (30\,m);
+max incidence (applied later, needs normals).\\[2pt]
+\textbf{Tests:} times non-decreasing; IMU rate stable to $\pm$5\%; stationary
+segment gives $\norm{\tilde{\vect{a}}}\approx g$ (resolves the unit question);
+re-projecting a synthetic cloud through \cref{eq:point-time} recovers the generator's times.
+\end{implbox}

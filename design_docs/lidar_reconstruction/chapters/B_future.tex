@@ -1,0 +1,35 @@
+\chapter{Future extensions}
+\label{app:future}
+
+\section{Insta360 fusion}
+\begin{itemize}
+  \item \textbf{Camera poses from the spline.} A pixel in row $v$ of a rolling-shutter
+        frame with start time $t_f$ is exposed at $t_f+\delta_{C\B}+v\,t_\text{line}$; its
+        camera pose is $\Tf{\W}{\B}(\tau)\,\Tf{\B}{C}$. The unknowns are the camera
+        clock offset $\delta_{C\B}$, the line time $t_\text{line}$ and the mounting
+        $\Tf{\B}{C}$ for each lens of the dual-fisheye camera.
+  \item \textbf{Calibration.} Estimated by aligning images to the lidar mesh
+        (photometric or edge alignment), with a deliberate shake at the start of each
+        recording to make the time offset observable.
+  \item \textbf{Geometry refinement.} A photo-consistency term on the SDF where the
+        lidar is weakest: edges, thin structures, grazing angles.
+  \item \textbf{Texturing.} Per-face view selection (close, head-on, sharp, visible),
+        exposure and white-balance compensation, masking of moving objects by depth
+        disagreement with the mesh.
+\end{itemize}
+
+\section{Appearance with Gaussian splatting}
+Once imagery is available, Gaussians anchored on the SDF (as in PINGS
+\citep{pan2025pings}) give view-dependent appearance for simulation and rendering,
+with the lidar SDF as the geometry prior.
+
+\section{Asset fitting}
+Parametric structure (walls, floors, openings) fitted to the Route~2 planes, and
+catalogue assets registered to the measured geometry with a stored fit residual. A
+poor fit keeps the measured geometry. This is a layer over the reconstruction, not a
+replacement for it.
+
+\section{Intrinsic calibration}
+Recording raw point packets would allow refining the mirror geometry of
+\cref{sec:geometry} ($\beta$, $\xi$, axis offsets, range scale and bias) inside
+Route~2.

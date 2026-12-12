@@ -1,0 +1,48 @@
+\chapter{Overview}
+\label{ch:overview}
+
+\section{Goal}
+Build a scene model, ultimately a mesh, whose surfaces are as thin as the sensor
+noise allows, from a handheld or mobile Unitree L2 recording. The L2 scans with a
+two-axis rotating mirror at a modest sweep rate (5.55\,Hz horizontal), so motion
+during a sweep is significant. Every return is therefore placed with the sensor
+pose at its own timestamp, and the pipeline never treats a sweep as a rigid frame.
+
+The defining choice is that the \emph{trajectory and the surface are estimated
+jointly against all raw returns}. A wall observed at two different times then
+pulls the two trajectory segments into agreement, instead of being recorded
+twice at slightly different places.
+
+\section{Pipeline}
+\begin{enumerate}
+  \item \textbf{Ingest} (\cref{ch:sensor}): read recorded ROS~2 bags directly
+        (no ROS runtime), recover per-point absolute timestamps, IMU samples
+        and the lidar--IMU extrinsic.
+  \item \textbf{Initialisation} (\cref{ch:init}): a sliding-window
+        continuous-time lidar--inertial odometry produces a first trajectory.
+  \item \textbf{Global consistency} (\cref{ch:consistency}): cut the trajectory
+        into short segments, generate alignment hypotheses between segments,
+        and select a consistent set with a robust pose graph. Repairs
+        registration failures (``ghost'' surfaces).
+  \item \textbf{Route~2, plane bundle adjustment} (\cref{ch:route2}): batch
+        refinement of the continuous trajectory against local planes,
+        with IMU residuals and free-space checks.
+  \item \textbf{Route~3, neural SDF} (\cref{ch:route3}): joint optimisation of
+        a neural signed distance field and a trajectory correction, with
+        free-space and eikonal terms. Used for non-planar regions or the whole scene.
+  \item \textbf{Meshing} (\cref{ch:meshing}): TSDF or marching cubes on the SDF.
+\end{enumerate}
+Multi-session compositing (\cref{ch:multisession}) reuses stages 3--5 with one
+trajectory per session. Evaluation metrics and the synthetic-data generator used
+to test every stage are in \cref{ch:evaluation,ch:synthetic}.
+
+\section{Scope of version 1}
+Lidar and IMU only, processed offline on a workstation. Camera (Insta360) fusion
+and asset fitting are out of scope and noted in \cref{app:future}.
+Licensing constraint: no GPL code in the dependency chain; GPL-licensed methods
+are cited as papers and reimplemented from their published mathematics only.
+
+\section{Status of this draft}
+Version 0.2 specifies every chapter. Default parameter values are starting points,
+marked as assumptions where they have not been checked on L2 data. The open questions
+listed at the end are mostly settled by a short sample recording.

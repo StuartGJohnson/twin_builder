@@ -1,0 +1,102 @@
+\chapter{Initialisation}
+\label{ch:init}
+
+The batch stages need a starting trajectory within a few centimetres and degrees of
+the truth. This chapter specifies a sliding-window continuous-time lidar--inertial
+odometry built from the residuals of \cref{ch:trajectory} and the plane model of
+\cref{ch:route2}. It is a reduced Route~2: the same spline, the same IMU terms, and
+point-to-plane residuals against a map that grows as the window advances.
+
+The initialiser is pluggable. Its contract is: given the ingested points and IMU
+samples of a session, return a spline (knots and biases) covering the session and a
+quality record per window. Tests can substitute the ground-truth spline.
+
+\section{Static start}
+\label{sec:static-start}
+The first stationary interval of at least 0.5\,s is detected where the gyro norm
+stays below 0.02\,rad/s and $\big|\norm{\tilde{\vect{a}}}-g\big|<0.2$\,m/s$^2$. Over that
+interval, with means $\bar{\vect{\omega}}$ and $\bar{\vect{a}}$:
+\begin{itemize}
+  \item gyro bias $\vect{b}_g=\bar{\vect{\omega}}$; accelerometer bias $\vect{b}_a=\vect{0}$;
+  \item initial rotation $\mat{R}_0$: the smallest rotation taking
+        $\bar{\vect{a}}/\norm{\bar{\vect{a}}}$ to $(0,0,1)$, which fixes roll and pitch
+        with zero yaw (the gauge of \cref{sec:gauge});
+  \item $\vect{p}_0=\vect{0}$, zero velocity.
+\end{itemize}
+\assume{Every recording starts with the rig held still for at least 0.5\,s. If not,
+the first second is treated as quasi-static and a warning is raised.}
+
+The initial map is built from the static interval's returns, placed with
+$\mat{R}_0$ and $\vect{p}_0$.
+
+\section{Map used by the initialiser}
+\label{sec:init-map}
+A hashed voxel map (voxel size $s_v=0.5$\,m) stores, per voxel, the sufficient
+statistics of its points in $\W$: the count $n$, the sum $\sum\vect{x}$ and the sum of
+outer products $\sum\vect{x}\vect{x}^\top$. Mean and covariance follow directly, and
+adding points is $O(1)$. A voxel is a plane when its covariance eigenvalues
+$\lambda_0\le\lambda_1\le\lambda_2$ satisfy
+\begin{equation}
+  n\ge 10,\qquad \sqrt{\lambda_0}<0.03\,\text{m},\qquad \lambda_1>(s_v/10)^2,
+  \label{eq:init-planarity}
+\end{equation}
+with normal $\vect{n}$ the eigenvector of $\lambda_0$ and centre $\bar{\vect{x}}$.
+Non-planar voxels are kept but unused by the initialiser.
+
+\section{One window step}
+\label{sec:window-step}
+The window holds the last $W$ knots (default covering 1\,s, 20 knots); each step adds
+knots covering the next $\Delta_\text{step}=0.25$\,s.
+\begin{enumerate}
+  \item \textbf{Predict.} Integrate the IMU from the spline state at the window end
+        (rotation, velocity $\vect{v}$, position) with the current bias estimate, and
+        set the new knots to the integrated poses at their knot times.
+  \item \textbf{Select points.} Take the new interval's returns, downsampled to at
+        most one per 0.1\,m voxel per knot interval (random choice).
+  \item \textbf{Associate.} Transform each selected return with the current spline
+        (\cref{eq:point-world-spline}). If its voxel is planar, form the residual
+        \begin{equation}
+          r_i=\vect{n}^\top\big(\vect{x}_{\W,i}-\bar{\vect{x}}\big),\qquad
+          \sigma_i^2=\sigma_{n,i}^2+\sigma_\text{map}^2,
+          \label{eq:init-residual}
+        \end{equation}
+        with $\sigma_{n,i}$ from \cref{eq:normal-variance} and
+        $\sigma_\text{map}=1$\,cm for map uncertainty. Accept when $|r_i|<0.3$\,m in the
+        first association round and $<0.1$\,m afterwards.
+  \item \textbf{Solve.} Levenberg--Marquardt over the window's knots and bias knots,
+        with the point residuals under a Huber loss ($c=2$, in units of $\sigma_i$),
+        the IMU residuals of \cref{sec:imu-residuals}, and the three knots just older
+        than the window held fixed as constants (no marginalisation).
+  \item \textbf{Repeat} association and solve, three rounds in total.
+  \item \textbf{Insert} the interval's returns (all of them, not the subsample) into
+        the map with the solved spline and refit the planes of touched voxels.
+\end{enumerate}
+Fixing old knots instead of marginalising them loses some information but keeps the
+initialiser simple and robust; the batch stages recover the loss.
+
+\section{Window quality}
+\label{sec:window-quality}
+Each window records:
+\begin{itemize}
+  \item inlier fraction and RMS of normalised point residuals;
+  \item RMS of normalised IMU residuals;
+  \item degeneracy: the smallest eigenvalue of the position block of the point-residual
+        information matrix at the window's middle knot, relative to the median over
+        the session;
+  \item the jump between predicted and solved poses.
+\end{itemize}
+A window is \emph{suspect} when the inlier fraction drops below 0.5, the normalised
+point RMS exceeds 2, the degeneracy ratio falls below 0.05, or the jump exceeds
+0.1\,m or $2^\circ$. Suspect windows mark candidate segment cuts for \cref{ch:consistency}.
+\assume{Threshold values are starting points to be tuned on recorded data.}
+
+\begin{implbox}[initialisation]
+\textbf{Input:} ingested session (\cref{ch:sensor}). \textbf{Output:} spline knots,
+bias knots, per-window quality records, and the voxel map (for reuse as a warm start).\\[2pt]
+\textbf{Parameters:} $s_v=0.5$\,m; window 1\,s; step 0.25\,s; subsample 0.1\,m;
+association gates 0.3/0.1\,m; Huber $c=2$; 3 rounds; thresholds of
+\cref{sec:window-quality}.\\[2pt]
+\textbf{Tests:} on synthetic data (\cref{ch:synthetic}) the trajectory error stays
+below 5\,cm and $1^\circ$ over 60\,s in the room scene; a corridor scene raises the
+degeneracy flag; an injected 0.2\,m jump is flagged as suspect.
+\end{implbox}

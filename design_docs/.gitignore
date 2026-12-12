@@ -1,0 +1,26 @@
+# LaTeX build products (pdflatex + bibtex, TeXstudio)
+*.aux
+*.bbl
+*.blg
+*.log
+*.out
+*.toc
+*.lof
+*.lot
+*.loa
+*.fls
+*.fdb_latexmk
+*.synctex.gz
+*.synctex(busy)
+*.nav
+*.snm
+*.vrb
+*.run.xml
+*-blx.bib
+*.bak
+*.sav
+*.backup
+*~
+
+# Build PDFs. Remove the next line to commit main.pdf as a rendered copy.
+#*.pdf

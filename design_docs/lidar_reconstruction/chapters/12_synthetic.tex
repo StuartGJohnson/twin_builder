@@ -1,0 +1,62 @@
+\chapter{Synthetic data}
+\label{ch:synthetic}
+
+Every stage is first tested on synthetic recordings with exact ground truth. The
+generator writes the ingest format of \cref{ch:sensor} and, optionally, an MCAP bag
+in the driver's message layout so the ingest stage is tested too.
+
+\section{Scenes}
+Scenes are triangle meshes, ray cast with Open3D:
+\begin{enumerate}
+  \item a furnished room ($6\times5\times3$\,m) with boxes and a cylinder;
+  \item a long corridor (degenerate along its axis);
+  \item a room with clutter: many small objects, a railing, a glass pane
+        (modelled as a surface that returns 10\% of rays);
+  \item an outdoor patch with terrain and tree proxies (thin cylinders and
+        random-leaf clusters).
+\end{enumerate}
+
+\section{Scan pattern}
+Ray directions follow \cref{eq:l2-geometry}: the horizontal angle advances at
+5.55\,rev/s and the mirror angle at 216\,rev/s, sampled at 64\,000 returns per
+second, with each packet's \texttt{time\_increment} reproduced. The calibration
+values ($\beta,\xi,d_a,d_b$, range scale and bias) are placeholders until read from a
+real packet.
+\open{Obtain one real point packet (calibration fields and angle steps) to set the
+synthetic scan pattern; otherwise fit the pattern to a real bag's direction histogram.}
+
+\section{Trajectories}
+The ground-truth trajectory is itself a cubic B-spline (\cref{ch:trajectory}) with
+knots every 0.05\,s, generated as band-limited random motion (below 3\,Hz) plus a
+walking bob (1.8\,Hz, 2\,cm vertical) and occasional fast turns ($180^\circ$/s).
+Paths include at least one loop that revisits the start. Because the truth is a
+spline, angular velocity and acceleration are exact.
+
+\section{Sensor synthesis}
+\begin{itemize}
+  \item Returns: ray-cast range plus range noise $\sigma_r$ and pointing noise
+        $\sigma_\perp$ (\cref{eq:point-cov}); dropouts beyond the reflectivity-dependent
+        maximum range; mixed returns at depth edges (averaged range over a beam
+        footprint).
+  \item IMU at 200\,Hz \assume{The L2 IMU rate is 200\,Hz for synthesis until
+        measured.}: \cref{eq:acc-model,eq:gyro-model} with white noise and bias random
+        walks at the default densities.
+  \item Clock offset $\delta_{\Lf\B}$, extrinsic and noise levels configurable.
+\end{itemize}
+
+\section{Fault injection}
+\begin{itemize}
+  \item a constant clock offset (e.g.\ 3\,ms);
+  \item dropped packets (100\,ms gaps);
+  \item a ghost: one 2\,s segment of returns placed with a pose offset of 0.1--0.5\,m
+        and $2$--$10^\circ$;
+  \item a moving object (a box crossing the room);
+  \item a degenerate stretch (corridor) and a fast-rotation stretch.
+\end{itemize}
+
+\begin{implbox}[synthetic data]
+\textbf{Output:} ingest-format files, optional MCAP bag, ground-truth spline,
+ground-truth mesh, and a manifest of injected faults.\\[2pt]
+\textbf{Tests:} ingesting the generated bag reproduces the generated arrays exactly;
+the generator is deterministic for a given seed.
+\end{implbox}

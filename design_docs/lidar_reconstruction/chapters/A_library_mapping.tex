@@ -1,0 +1,63 @@
+\chapter{Library mapping and licences}
+\label{app:library}
+
+\section{Language split}
+\begin{itemize}
+  \item \textbf{C++ core} (GTSAM): trajectory factors, initialiser, consistency
+        graph, Route~2. Exposed to Python with pybind11.
+  \item \textbf{Python}: orchestration, ingest, synthetic data, evaluation, meshing,
+        and Route~3 (PyTorch).
+  \item Stages exchange data as Parquet or NPZ files, so each stage can be run,
+        inspected and tested alone.
+\end{itemize}
+
+\section{GTSAM mapping}
+\begin{center}
+\begin{tabularx}{\textwidth}{@{}lX@{}}
+\toprule
+Concept & GTSAM realisation \\
+\midrule
+Pose knot $(\mat{R}_k,\vect{p}_k)$ & \texttt{Pose3} key \texttt{X(k)} \\
+Bias knot & \texttt{imuBias::ConstantBias} key \texttt{B(l)} \\
+Extrinsic, clock offset & \texttt{Pose3} key \texttt{E}; \texttt{Vector1} key \texttt{D} \\
+IMU residuals & custom \texttt{SplineGyroFactor}, \texttt{SplineAccelFactor} \\
+Point-to-plane on spline & custom \texttt{SplinePointPlaneFactor} (\cref{sec:grouping}) \\
+Bias random walk & \texttt{BetweenFactor<imuBias::ConstantBias>} \\
+Priors & \texttt{PriorFactor} \\
+Segment pose graph & \texttt{BetweenFactor<Pose3>}, \texttt{GncOptimizer} with TLS \\
+Solver & \texttt{LevenbergMarquardtOptimizer} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+Custom factors derive from \texttt{NoiseModelFactorN} and supply analytic Jacobians,
+each tested against \texttt{numericalDerivative}.
+
+\section{Licences}
+Each entry below was checked against the project's own licence file in December 2026.
+\begin{center}
+\begin{tabularx}{\textwidth}{@{}llX@{}}
+\toprule
+Component & Licence & Use \\
+\midrule
+GTSAM & BSD (simplified) & factor graphs, solvers \\
+gtsam\_points & MIT & GICP factors, reference \texttt{PlaneEVMFactor} \\
+small\_gicp & MIT & GICP registration \\
+TEASER++ & MIT & robust global registration \\
+Open3D & MIT & FPFH, ray casting, TSDF, I/O \\
+VDBFusion & MIT & TSDF fusion \\
+OpenVDB & Apache-2.0 & VDBFusion dependency \\
+PIN-SLAM & MIT & reference for Route~3 \\
+PyTorch & BSD-3-Clause & Route~3 \\
+PyPose & Apache-2.0 & Lie tensors (optional) \\
+scikit-image & BSD-3-Clause & marching cubes \\
+mcap & MIT & bag reading \\
+rosbags & Apache-2.0 & bag reading \\
+unilidar\_sdk2 & BSD-3-Clause & driver reference (recording only) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\paragraph{Excluded (GPL).} FAST-LIO, BALM and HBA are GPL-2.0 and are cited as
+papers only. The upstream Point-LIO repository carries a BSD-style licence inherited
+from LOAM, but the \texttt{point\_lio\_ros2} port ships a GPL-2.0 licence file (while
+its \texttt{package.xml} says BSD); it is not used.

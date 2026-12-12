@@ -1,0 +1,134 @@
+\chapter{Segments and global consistency}
+\label{ch:consistency}
+
+The initialiser drifts and occasionally fails outright, producing doubled or ghost
+surfaces. Continuous refinement (\cref{ch:route2,ch:route3}) only corrects errors
+within its basin of convergence, a few centimetres and degrees. This stage removes
+larger errors first, with a discrete and robust method: the recording is cut into
+short rigid segments, alignment hypotheses are generated between segments that
+overlap in space, and the largest mutually consistent set is selected.
+
+\section{Segments}
+\label{sec:segments}
+The session is cut into segments $S_1,\dots,S_J$ of nominal length 2\,s (allowed
+range 1--3\,s). Cuts are placed preferentially at suspect windows
+(\cref{sec:window-quality}), so that a registration failure lies \emph{between}
+segments rather than inside one. Each segment has an anchor time $\tau_{S_j}$ (its
+midpoint) and an anchor pose $\Tf{\W}{S_j}=\Tf{\W}{\B}(\tau_{S_j})$ from the initial
+spline. Within the segment, motion relative to the anchor is taken from the initial
+spline and held fixed:
+\begin{equation}
+  \Tf{\W}{\B}(\tau)=\Tf{\W}{S_j}\,\Tf{S_j}{\B}(\tau),\qquad
+  \Tf{S_j}{\B}(\tau)=\Tf{\W}{S_j}^{(0)\,-1}\,\Tf{\W}{\B}^{(0)}(\tau),
+  \qquad \tau\in S_j,
+\end{equation}
+where $^{(0)}$ marks the initial estimate. Each segment's returns, expressed in its
+anchor frame, form a rigid local cloud $\mathcal{C}_j$; only the anchor poses are
+estimated in this stage.
+
+\section{Odometry edges}
+Consecutive segments are linked by the initial relative pose
+\begin{equation}
+  \mat{Z}_{j,j+1}=\Tf{\W}{S_j}^{(0)\,-1}\,\Tf{\W}{S_{j+1}}^{(0)},
+  \qquad
+  \mat{\Sigma}_\text{odo}=\diag\big((0.2^\circ)^2\mat{I}_3,\ (0.02\,\text{m})^2\mat{I}_3\big)\cdot\tfrac{\Delta T}{2\,\text{s}},
+\end{equation}
+for segment spacing $\Delta T$. When the cut between them is at a suspect window,
+the covariance is multiplied by 100, so the edge can be overruled by loop
+hypotheses but still keeps the graph connected.
+
+\section{Overlap candidates}
+Each segment's cloud, placed with its initial anchor pose, is rasterised into
+0.5\,m occupied voxels $O_j$. A non-adjacent pair $(i,j)$ with $|i-j|>1$ is a
+candidate when
+\begin{equation}
+  \frac{|O_i\cap O_j|}{\min(|O_i|,|O_j|)}>0.2 .
+\end{equation}
+Because the initial poses may be wrong, the search also includes pairs whose
+occupancy footprints overlap after expanding each $O_j$ by a margin of 1\,m, and
+pairs selected by place recognition on descriptors of the segment clouds
+(deferred to a later version; \open{Is place recognition needed for the expected
+recordings, or is overlap with a 1\,m margin enough?}).
+
+\section{Pairwise hypotheses}
+\label{sec:hypotheses}
+For each candidate pair a relative-pose hypothesis $\mat{Z}_{ij}\approx\Tf{S_i}{S_j}$
+is computed:
+\begin{enumerate}
+  \item \textbf{Local:} GICP from the initial relative pose, on clouds downsampled to
+        0.1\,m.
+  \item \textbf{Global}, when the local result fails the acceptance test or the
+        initial pose is untrusted (either segment adjacent to a suspect cut): FPFH
+        features on 0.2\,m-downsampled clouds, correspondences by mutual nearest
+        neighbour in feature space, robust registration with TEASER++
+        \citep{yang2020teaser}, then GICP refinement. The top three distinct
+        solutions are kept as separate hypotheses.
+\end{enumerate}
+A hypothesis is accepted for the graph when its GICP inlier fraction (pairs within
+0.1\,m) exceeds 0.3 and its RMS point-to-plane error is below 5\,cm. Its information
+matrix is the GICP Gauss--Newton Hessian, scaled so that the normalised residual of a
+correct registration is about one.
+
+\section{Robust pose graph}
+\label{sec:pose-graph}
+Unknowns are the anchors $\Tf{\W}{S_j}$. With the gauge prior on $S_1$, the cost is
+\begin{equation}
+  \sum_{j}\norm{\Log\!\big(\mat{Z}_{j,j+1}^{-1}\Tf{\W}{S_j}^{-1}\Tf{\W}{S_{j+1}}\big)}^2_{\mat{\Sigma}_\text{odo}}
+  +\sum_{(i,j)\in\mathcal{H}}\rho_\text{TLS}\!\left(\norm{\Log\!\big(\mat{Z}_{ij}^{-1}\Tf{\W}{S_i}^{-1}\Tf{\W}{S_j}\big)}^2_{\mat{\Sigma}_{ij}}\right).
+\end{equation}
+It is solved by graduated non-convexity \citep{yang2020gnc} with the truncated least
+squares loss, threshold $c^2=12.59$ (the 95\% $\chi^2$ quantile for 6 degrees of
+freedom). Odometry edges at trusted cuts are declared known inliers. Competing
+hypotheses for one pair enter as separate edges; at most one of them can be
+consistent with the rest. As a cross-check, pairwise consistency maximisation (PCM)
+\citep{mangelson2018pcm} may be run on the hypothesis set; disagreement between the
+two methods is reported.
+
+\section{Free-space verification}
+\label{sec:fs-verification}
+Pose-graph consistency can still accept a wrong placement when the scene is
+repetitive. Every accepted loop edge, and every pair of competing hypotheses, is
+therefore checked against free space. Segment $j$'s cloud yields surfels: 0.1\,m
+voxels with at least 5 points and a planar fit, each with centre $\vect{c}$, normal
+$\vect{n}$ and radius $0.07$\,m. A return of segment $i$ with origin $\vect{o}$,
+direction $\vect{u}$ and range $r$ \emph{violates} surfel $(\vect{c},\vect{n})$ when the
+ray meets the surfel's disc before the return:
+\begin{equation}
+  s^\ast=\frac{\vect{n}^\top(\vect{c}-\vect{o})}{\vect{n}^\top\vect{u}},\qquad
+  0<s^\ast<r-m,\qquad
+  \norm{\vect{o}+s^\ast\vect{u}-\vect{c}}<0.07\,\text{m},
+  \label{eq:fs-violation}
+\end{equation}
+with margin $m=\max(3\sigma_{n},\,0.05\,\text{m})$. The violation rate $v_{ij}$ is the
+number of violations divided by the number of rays of $i$ that pass within 0.07\,m of
+any surfel of $j$, computed in both directions. An edge with
+$\max(v_{ij},v_{ji})>0.05$ is rejected and the graph re-solved; among competing
+hypotheses, the one with the lowest violation rate is kept.
+\assume{Thin and transparent structures (glass, railings, foliage) produce honest
+violations; a 5\% rate threshold tolerates them in typical scenes.}
+
+\section{Bad segments and the output trajectory}
+A segment whose odometry edges both end up with normalised residual above
+$\sqrt{12.59}$ and which has no accepted loop edge is \emph{unreliable}. Its returns
+are re-registered by GICP to the union of its neighbours' clouds after the solve; if
+that fails the acceptance test, its returns are excluded from later stages and
+reported.
+
+The corrected anchors define discrete poses $\Tf{\W}{S_j}\Tf{S_j}{\B}(\tau)$ sampled
+at 20\,Hz; a spline is fitted to them with the IMU terms (\cref{sec:spline-fit}),
+which smooths the joins between segments. This spline initialises Route~2.
+
+\begin{implbox}[global consistency]
+\textbf{Input:} initial spline, window quality, ingested points. \textbf{Output:}
+corrected spline; per-segment status (trusted, re-registered, excluded); accepted
+edges with residuals; free-space violation rates.\\[2pt]
+\textbf{Libraries:} GICP from \texttt{small\_gicp} or \texttt{gtsam\_points}; FPFH
+from Open3D; TEASER++; \texttt{gtsam::GncOptimizer}.\\[2pt]
+\textbf{Parameters:} segment length 2\,s (1--3\,s); overlap threshold 0.2 and margin
+1\,m; acceptance (0.3 inliers, 5\,cm RMS); TLS threshold 12.59; surfel radius
+0.07\,m; violation threshold 0.05.\\[2pt]
+\textbf{Tests:} synthetic loop with an injected 0.5\,m, $10^\circ$ error in one
+segment: the segment is restored to within 2\,cm and $0.5^\circ$; a repetitive
+corridor with a deliberately wrong hypothesis: the hypothesis is rejected by free
+space; graph solution unchanged when all hypotheses are correct.
+\end{implbox}

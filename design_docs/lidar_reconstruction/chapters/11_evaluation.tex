@@ -1,0 +1,39 @@
+\chapter{Evaluation}
+\label{ch:evaluation}
+
+Real recordings have no ground truth, so the main metrics are self-consistency
+measures that ghosting and pose error make worse. Synthetic data adds ground-truth
+metrics.
+
+\section{Metrics without ground truth}
+\begin{description}[style=nextline]
+  \item[Surface thickness] For Route~2 planar leaf voxels, the weighted RMS distance
+        of returns to their plane, $\sqrt{e_v/W_v}$. Report the median over voxels and
+        a histogram. Target: close to $\sigma_r$ (about 1\,cm).
+  \item[Free-space violation rate] Fraction of returns whose ray crosses the final
+        surface (plane map or $f=0$) more than the margin $m$ before the return.
+        Target: below 1\% outside glass and foliage.
+  \item[Revisit consistency] For overlapping segment pairs, the RMS point-to-plane
+        distance between their returns after refinement.
+  \item[IMU residual whiteness] Normalised IMU residuals should have unit variance
+        and no autocorrelation; deviations indicate wrong noise parameters or clock
+        offset.
+  \item[Reference distances] Optional tape or laser-distance measurements between
+        walls, compared with the model.
+\end{description}
+
+\section{Metrics with ground truth (synthetic)}
+\begin{description}[style=nextline]
+  \item[Trajectory] Absolute trajectory error after alignment over the 4 gauge
+        degrees of freedom, and relative pose error over 1\,s.
+  \item[Geometry] Accuracy (mean distance from reconstructed to true surface),
+        completeness (mean distance from true to reconstructed), Chamfer distance
+        (their mean), F-score at 2 and 5\,cm, and normal consistency.
+  \item[Sensor states] Errors of $\delta_{\Lf\B}$, $\Tf{\B}{\Lf}$ and biases.
+\end{description}
+
+\begin{implbox}[evaluation]
+\textbf{Output:} one JSON report per run with all metrics, plus histograms as PNG.
+Every pipeline stage writes its intermediate metrics so regressions can be traced to
+a stage.
+\end{implbox}
