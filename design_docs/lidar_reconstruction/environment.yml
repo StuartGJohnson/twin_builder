@@ -1,0 +1,32 @@
+# Conda environment for the lidar processing code (spec Appendix A).
+# Create with:  mamba env create -f environment.yml
+name: twin
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - cuda-version=13.2
+  - gtsam=4.3
+  - pytorch-gpu
+  - pybind11
+  - scikit-build-core
+  - cmake
+  - ninja
+  - cxx-compiler
+  - eigen
+  - numpy
+  - scipy
+  - pyarrow
+  - matplotlib
+  - pytest
+  - jaxtyping
+  - ruff
+  - pyright
+  - clang-format
+  - pip
+  - pip:
+      - rosbags
+      - small_gicp
+      - open3d
+variables:
+  PYTHONNOUSERSITE: "1"

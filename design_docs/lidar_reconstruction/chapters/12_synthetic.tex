@@ -51,7 +51,14 @@ spline, angular velocity and acceleration are exact.
   \item a ghost: one 2\,s segment of returns placed with a pose offset of 0.1--0.5\,m
         and $2$--$10^\circ$;
   \item a moving object (a box crossing the room);
-  \item a degenerate stretch (corridor) and a fast-rotation stretch.
+  \item a degenerate stretch (corridor) and a fast-rotation stretch;
+  \item an operator: meshes attached to $\Lf$ (torso cylinder, radius 0.2\,m and
+        height 0.6\,m, about 0.5\,m behind and below the sensor; a head sphere; a pole
+        from the sensor to a hand; a small box for a second sensor 0.15\,m from the
+        lidar). The operator meshes sway relative to $\Lf$ with band-limited motion
+        below 1\,Hz, amplitude 5\,cm and $5^\circ$. Used by \cref{sec:eval-body},
+        together with a straight-corridor stretch with little rotation, which is the
+        hardest case for false positives.
 \end{itemize}
 
 \begin{implbox}[synthetic data]

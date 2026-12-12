@@ -16,6 +16,11 @@
   \item \textbf{Texturing.} Per-face view selection (close, head-on, sharp, visible),
         exposure and white-balance compensation, masking of moving objects by depth
         disagreement with the mesh.
+  \item \textbf{Sensor-fixed pixels.} The operator, pole and lidar appear in the
+        360\textdegree{} images too. The test of \cref{sec:body-mask} carries over to
+        image space: pixels whose appearance stays constant while the gyroscope reports
+        large rotation are masked, and the lidar body mask projected through
+        $\Tf{\B}{C}$ gives a second, independent mask.
 \end{itemize}
 
 \section{Appearance with Gaussian splatting}

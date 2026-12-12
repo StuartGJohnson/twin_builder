@@ -1,15 +1,33 @@
-\chapter{Library mapping and licences}
+\chapter{Implementation: libraries, environment and layout}
 \label{app:library}
 
 \section{Language split}
+\label{sec:language-split}
 \begin{itemize}
-  \item \textbf{C++ core} (GTSAM): trajectory factors, initialiser, consistency
-        graph, Route~2. Exposed to Python with pybind11.
-  \item \textbf{Python}: orchestration, ingest, synthetic data, evaluation, meshing,
-        and Route~3 (PyTorch).
-  \item Stages exchange data as Parquet or NPZ files, so each stage can be run,
-        inspected and tested alone.
+  \item \textbf{Python} is the main language: orchestration, ingest, the
+        initialiser loop, segment consistency, Route~2 schedule, Route~3 (PyTorch),
+        multi-session, meshing, evaluation and synthetic data. Factor graphs are built
+        and solved through GTSAM's own Python wrapper.
+  \item \textbf{C++} is used only where profiling shows Python is the bottleneck:
+        the custom factors of \cref{sec:imu-residuals,sec:grouping} and any
+        per-point inner loop (spline evaluation over $10^6$--$10^8$ points, voxel
+        statistics, free-space ray traversal). It is one pybind11 extension module,
+        built with scikit-build-core against the GTSAM C++ library of the same
+        conda environment.
+  \item Every C++ routine has a plain NumPy reference implementation in Python,
+        used by the tests and as a fallback.
+  \item Stages exchange data as files (\cref{sec:artefacts}), so each stage can be
+        run, inspected and tested alone.
 \end{itemize}
+
+\paragraph{Extension boundary.} The extension's functions take and return NumPy
+arrays (knot arrays, point arrays, factor index lists), never GTSAM objects.
+Passing a C++ factor into GTSAM's Python \texttt{NonlinearFactorGraph} only works
+if the extension and GTSAM's wrapper share pybind11 internals, and the GTSAM wrapper
+vendors its own pybind11. \open{Check at the first build whether factors built in
+the extension can be added to a factor graph from Python. If they
+can, expose the factors directly. If not, the extension builds and solves the
+Route~2 and IMU graphs internally and returns the knot arrays.}
 
 \section{GTSAM mapping}
 \begin{center}
@@ -52,6 +70,8 @@ PyPose & Apache-2.0 & Lie tensors (optional) \\
 scikit-image & BSD-3-Clause & marching cubes \\
 mcap & MIT & bag reading \\
 rosbags & Apache-2.0 & bag reading \\
+jaxtyping & MIT & array shape annotations \\
+ruff, pyright & MIT & lint, type checking (development only) \\
 unilidar\_sdk2 & BSD-3-Clause & driver reference (recording only) \\
 \bottomrule
 \end{tabularx}
@@ -61,3 +81,170 @@ unilidar\_sdk2 & BSD-3-Clause & driver reference (recording only) \\
 papers only. The upstream Point-LIO repository carries a BSD-style licence inherited
 from LOAM, but the \texttt{point\_lio\_ros2} port ships a GPL-2.0 licence file (while
 its \texttt{package.xml} says BSD); it is not used.
+
+\section{Build environment}
+\label{sec:environment}
+Processing runs offline on the Linux workstation (Ubuntu 22.04, RTX~2070 with
+8\,GB, NVIDIA driver 595). ROS~2 Humble is installed on the same machine but is used
+\emph{only} to record bags (\cref{sec:recorded}). The processing code never imports
+\texttt{rclpy} and reads bags with \texttt{rosbags}.
+
+\subsection{Environment as built (2026-12-11)}
+A conda environment \texttt{twin} at \texttt{\textasciitilde/anaconda3/envs/twin},
+made with mamba~2.3 from conda-forge only:
+\begin{center}
+\begin{tabularx}{\textwidth}{@{}lX@{}}
+\toprule
+Package & Version / note \\
+\midrule
+python & 3.11.18 \\
+gtsam & 4.3.0 (C++ headers and libraries, plus Python wrapper) \\
+pytorch & 2.13, CUDA~13.0 build (\texttt{pytorch-gpu}, pinned \texttt{cuda-version=13.2}) \\
+eigen & 5.0.1 \\
+pybind11, scikit-build-core & 3.1.0, 1.1.2 \\
+cmake, ninja, cxx-compiler & 4.5, 1.13, gcc~15.3 (conda's own toolchain) \\
+numpy, scipy, pyarrow & 2.4, 1.17, 26.0 \\
+matplotlib, pytest & 3.11, 9.2 \\
+\midrule
+\multicolumn{2}{@{}l}{\emph{From pip, inside the environment}} \\
+rosbags & 0.11.11 \\
+small\_gicp & 1.0.1 \\
+open3d & 0.20.0 (wheel includes CUDA) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+Environment variable set with \texttt{conda env config vars}:
+\texttt{PYTHONNOUSERSITE=1}, so packages in \texttt{\textasciitilde/.local} are never seen.
+
+\subsection{Recreating it}
+The repository keeps an \texttt{environment.yml} (a copy sits beside this
+document):
+\begin{verbatim}
+name: twin
+channels: [conda-forge]
+dependencies:
+  - python=3.11
+  - cuda-version=13.2
+  - gtsam=4.3
+  - pytorch-gpu
+  - pybind11
+  - scikit-build-core
+  - cmake
+  - ninja
+  - cxx-compiler
+  - eigen
+  - numpy
+  - scipy
+  - pyarrow
+  - matplotlib
+  - pytest
+  - jaxtyping
+  - ruff
+  - pyright
+  - clang-format
+  - pip
+  - pip:
+      - rosbags
+      - small_gicp
+      - open3d
+variables:
+  PYTHONNOUSERSITE: "1"
+\end{verbatim}
+Created with \texttt{mamba env create -f environment.yml}. The resolved versions are
+recorded with \texttt{conda list -n twin --explicit} whenever a result is published.
+
+\subsection{Rules}
+\begin{itemize}
+  \item Never source \texttt{/opt/ros/humble/setup.bash} in a shell where \texttt{twin}
+        is active. Recording uses its own shell.
+  \item Install with conda-forge first. Use pip only for packages conda-forge lacks,
+        always as \texttt{python -m pip} inside \texttt{twin}, after a
+        \texttt{--dry-run} shows it will not replace numpy, scipy or torch.
+  \item Never install into conda's base environment or the system Python.
+  \item At start-up the code asserts: Python from \texttt{twin}; \texttt{rclpy} not
+        importable or not imported; CUDA visible when Route~3 runs; the GTSAM
+        retraction flags of \cref{sec:lie} (checked numerically: \texttt{Pose3.retract}
+        equals \texttt{Pose3.Expmap} for a random tangent vector).
+  \item These rules are copied into the code repository's \texttt{CLAUDE.md}.
+\end{itemize}
+
+\section{Package layout}
+\label{sec:layout}
+The code lives in the \texttt{twin\_builder} repository, in a directory outside the
+ROS workspace (\texttt{src/}) and marked with \texttt{COLCON\_IGNORE} so
+\texttt{colcon} never tries to build it. The layout fixes the top-level modules and
+their boundaries. Everything inside a module is left to the implementer.
+\begin{verbatim}
+twin_builder/
+  design_docs/                 this specification
+  src/                         ROS 2 workspace (driver, recording only)
+  lidar/                       processing code   (COLCON_IGNORE)
+    environment.yml
+    pyproject.toml             scikit-build-core, entry point twinlidar
+    CMakeLists.txt
+    CLAUDE.md
+    cpp/                       pybind11 extension -> twinlidar._core
+    src/twinlidar/
+      conventions/   Ch. 2     Exp, Log, Jr, Ad, quaternion conversion
+      ingest/        Ch. 3     bag -> session store, recording health
+      trajectory/    Ch. 4     spline evaluation, IMU residuals, file format
+      init/          Ch. 5     sliding-window initialiser
+      consistency/   Ch. 6     segments, hypotheses, robust pose graph
+      route2/        Ch. 7     voxels, plane BA, free-space votes
+      route3/        Ch. 8     neural points SDF (PyTorch)
+      multisession/  Ch. 9
+      mesh/          Ch. 10
+      evaluation/    Ch. 11
+      synthetic/     Ch. 12
+      cli.py                   twinlidar <stage> <session> [--config]
+    configs/                   default YAML parameters, one file per stage
+    tests/                     mirrors src/twinlidar/
+\end{verbatim}
+Each module carries the tests listed in its chapter's implementation box. Only
+\texttt{conventions} converts quaternions or composes Lie maps
+(\cref{sec:quaternions}); only \texttt{ingest} reads bags.
+
+\section{Artefacts between stages}
+\label{sec:artefacts}
+Each session is a directory. A stage reads only earlier artefacts and its config,
+writes only its own subdirectory, and records its config, the repository commit and
+the hashes of its inputs in a \texttt{provenance.yaml}.
+\begin{center}
+\begin{tabularx}{\textwidth}{@{}llX@{}}
+\toprule
+Path & Writer & Content \\
+\midrule
+\texttt{ingest/points.parquet} & ingest & \cref{sec:recorded} point table, sorted by time \\
+\texttt{ingest/imu.parquet} & ingest & IMU table, sorted by time \\
+\texttt{ingest/meta.yaml} & ingest & $t_0$, $\Tf{\B}{\Lf}$, stamp source, rates, health flags \\
+\texttt{ingest/body\_mask.npz} & ingest & per-chunk sensor-fixed voxel sets (\cref{sec:body-mask}) \\
+\texttt{init/trajectory.npz} & init & trajectory file (below) \\
+\texttt{init/body\_mask.npz} & init & ingest mask plus second-pass voxels (\cref{sec:body-pass2}) \\
+\texttt{consistency/segments.parquet} & consistency & segment spans, quality flags \\
+\texttt{consistency/graph.npz} & consistency & segment poses, accepted edges, inlier labels \\
+\texttt{consistency/trajectory.npz} & consistency & globally consistent trajectory \\
+\texttt{route2/trajectory.npz} & route2 & refined trajectory \\
+\texttt{route2/planes.parquet} & route2 & voxel planes, point labels (static, dynamic, outlier) \\
+\texttt{route3/model.pt} & route3 & neural points and decoder \\
+\texttt{route3/trajectory.npz} & route3 & refined trajectory \\
+\texttt{mesh/*.ply} & mesh & meshes with per-vertex confidence \\
+\texttt{evaluation/report.json} & evaluation & metrics of \cref{ch:evaluation} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\paragraph{Trajectory file.} One format is shared by every stage, so any stage's
+output can seed any later one:
+\begin{itemize}
+  \item \texttt{t0\_ns} (int64), \texttt{dt\_ns} (int64): first knot time and spacing
+        (\cref{sec:knots});
+  \item \texttt{q} ($N\times4$, float64, $w,x,y,z$) and \texttt{p} ($N\times3$,
+        float64): rotation and position knots of $\Tf{\W}{\B}$;
+  \item \texttt{bias\_t\_ns}, \texttt{bias\_gyro}, \texttt{bias\_acc}: bias knots;
+  \item \texttt{T\_BL} ($4\times4$) and \texttt{delta\_LB\_ns}: extrinsic and clock offset;
+  \item \texttt{valid} ($N$, bool): knots whose support lies in a flagged gap;
+  \item optional \texttt{cov} ($N\times6\times6$): marginal covariances, tangent
+        ordered rotation first.
+\end{itemize}
+Multi-session outputs add a session index and a per-session anchor pose
+(\cref{ch:multisession}).

@@ -32,6 +32,37 @@ metrics.
   \item[Sensor states] Errors of $\delta_{\Lf\B}$, $\Tf{\B}{\Lf}$ and biases.
 \end{description}
 
+\section{Sensor-fixed rejection test}
+\label{sec:eval-body}
+This test shows that returns from objects carried with the sensor are ignored
+(\cref{sec:body-mask,sec:body-pass2}). It uses the operator fault of \cref{ch:synthetic}.
+\begin{enumerate}
+  \item Generate the same scene, trajectory and noise seed twice: with the operator
+        present and with it absent.
+  \item Run the full pipeline on both, and a third time on the operator run with the
+        body mask disabled (the control).
+\end{enumerate}
+Pass criteria:
+\begin{itemize}
+  \item at least 99\% of operator returns are labelled sensor-fixed, by the ingest
+        mask and the second pass of \cref{sec:body-pass2} together;
+  \item on the straight-walk stretch with little rotation, where the ingest mask alone
+        is expected to fall short, the second pass brings the rate above 99\%;
+  \item at most 0.2\% of world returns are labelled sensor-fixed, including in the
+        straight-corridor stretch;
+  \item trajectory error and Chamfer distance of the operator run are within 10\% of
+        the operator-free run;
+  \item no surface is extracted at the operator's swept positions (no ``tube'' along
+        the path);
+  \item the control run is clearly worse (trajectory error or Chamfer distance at
+        least 50\% higher, or a visible tube), which shows the test is sensitive.
+\end{itemize}
+On real data the same comparison uses two recordings of one route, one with the
+operator deliberately in view; the free-space violation rate and revisit consistency
+of the two must agree within 10\%.
+\assume{Pass thresholds of the sensor-fixed test as above; to be tightened once real
+data is available.}
+
 \begin{implbox}[evaluation]
 \textbf{Output:} one JSON report per run with all metrics, plus histograms as PNG.
 Every pipeline stage writes its intermediate metrics so regressions can be traced to

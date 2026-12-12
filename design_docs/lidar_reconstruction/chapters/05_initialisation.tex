@@ -90,13 +90,64 @@ point RMS exceeds 2, the degeneracy ratio falls below 0.05, or the jump exceeds
 0.1\,m or $2^\circ$. Suspect windows mark candidate segment cuts for \cref{ch:consistency}.
 \assume{Threshold values are starting points to be tuned on recorded data.}
 
+\section{Second pass for sensor-fixed returns}
+\label{sec:body-pass2}
+The ingest mask (\cref{sec:body-mask}) needs rotation. When the operator walks
+straight without turning, sensor-fixed returns survive it. Once the initialiser has a
+trajectory, they can be found from translation instead: a body carried behind the
+sensor occupies, at time $t$, world space that the sensor saw \emph{empty} shortly
+before, when that space was still ahead of it. A world surface never shows this
+contradiction.
+
+\paragraph{World free-space record.} Using the initial trajectory, every return
+(subsampled to one ray per 0.1\,m cell per sweep) is traversed through a world voxel
+hash of edge $s_b$. Each voxel stores the times at which a ray passed through it and
+ended at least $m$ beyond it (margin $m$ as in \cref{eq:fs-violation}), and the times
+at which it was hit.
+
+\paragraph{Earlier-empty test.} A return $i$ at time $t_i$ that lies in an $\Lf$-voxel
+$v$ of the grid of \cref{sec:body-mask} (not already masked) is mapped to the world,
+$\vect{x}_{\W,i}=\Tf{\W}{\B}(\tau_i)\,\Tf{\B}{\Lf}\,\vect{x}_{\Lf,i}$. Look up its world
+voxel in the interval $I_i=[t_i-\Delta_{\max},\,t_i-\Delta_{\min}]$. The return is
+\emph{testable}, $a_i=1$, if that voxel was passed through or hit during $I_i$, and
+\emph{contradicted}, $e_i=1$, if it was passed through and never hit during $I_i$.
+Over a chunk,
+\begin{equation}
+  E_v=\frac{\sum_{i\in v} e_i}{\sum_{i\in v} a_i},
+  \qquad
+  N_v=\sum_{i\in v} a_i .
+  \label{eq:body-pass2}
+\end{equation}
+Voxel $v$ joins the chunk mask $\mathcal{M}_c$ when $N_v\ge N_{\min}$ and
+$E_v\ge e_{\min}$. Scoring by $\Lf$-voxel, not by single return, is what separates the
+body from people walking past: a passer-by also lands in earlier-empty space but does
+not stay in one $\Lf$-voxel, so they are left to the dynamic labels of
+\cref{sec:fs-votes}.
+
+\paragraph{Re-run.} After the masks are updated, initialiser windows whose fraction of
+masked returns changed by more than 1\%, or that were flagged suspect, are solved
+again with the new mask. One re-run is enough in practice; a second one is made only
+if the mask changes again.
+
+\paragraph{Circularity.} The pass relies on a trajectory that the unmasked body may
+have biased towards zero velocity. The bias is small because the rig mask
+$\mathcal{M}_0$ removes most of the body before the first solve, the remaining body
+returns are a small fraction of all returns, and the accelerometer constrains
+velocity. A return becomes testable only once the sensor has travelled further than
+the body's distance behind it, within $\Delta_{\max}$: at 1\,m/s with the body 0.5\,m
+behind, that takes 0.5\,s.
+\assume{Second-pass defaults: $\Delta_{\min}=0.2$\,s, $\Delta_{\max}=5$\,s,
+$N_{\min}=30$, $e_{\min}=0.5$; the voxel edge $s_b$ as in \cref{sec:body-mask}.}
+
 \begin{implbox}[initialisation]
 \textbf{Input:} ingested session (\cref{ch:sensor}). \textbf{Output:} spline knots,
-bias knots, per-window quality records, and the voxel map (for reuse as a warm start).\\[2pt]
+bias knots, per-window quality records, the voxel map (for reuse as a warm start),
+and the updated sensor-fixed mask (\cref{sec:body-pass2}).\\[2pt]
 \textbf{Parameters:} $s_v=0.5$\,m; window 1\,s; step 0.25\,s; subsample 0.1\,m;
 association gates 0.3/0.1\,m; Huber $c=2$; 3 rounds; thresholds of
 \cref{sec:window-quality}.\\[2pt]
 \textbf{Tests:} on synthetic data (\cref{ch:synthetic}) the trajectory error stays
 below 5\,cm and $1^\circ$ over 60\,s in the room scene; a corridor scene raises the
-degeneracy flag; an injected 0.2\,m jump is flagged as suspect.
+degeneracy flag; an injected 0.2\,m jump is flagged as suspect; in the operator scene, the
+straight-walk stretch that the ingest mask misses is masked by the second pass.
 \end{implbox}

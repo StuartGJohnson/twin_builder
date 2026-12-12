@@ -15,7 +15,7 @@ Property & Value & Consequence \\
 \midrule
 Effective point rate & 64\,000 pts/s & 1\,300--3\,200 returns per 20--50\,ms \\
 Horizontal / mirror rate & 5.55\,Hz / 216\,Hz & one sweep takes 180\,ms, so per-point time is essential \\
-Field of view & $360^\circ\times96^\circ$ & floor and ceiling visible \\
+Field of view & $360^\circ\times96^\circ$ & about a hemisphere: mounting decides what is seen \\
 Range & 30\,m at 90\%, 15\,m at 10\% & indoor and near outdoor \\
 Range accuracy & $\le$2.0\,cm (resolution 4.5\,mm) & floor on achievable surface thickness \\
 \bottomrule
@@ -161,18 +161,92 @@ The recorder reports, once per second: point rate, IMU rate, maximum gap in each
 stream, packet loss counters and the driver's dirty-cover percentage. A recording
 is flagged if any rate drops below 90\% of nominal or a gap exceeds 50\,ms.
 
+\section{Sensor-fixed returns}
+\label{sec:body-mask}
+Anything rigidly carried with the sensor (the operator, the pole, a hand, a camera on
+the same mount) produces returns that are static in $\Lf$, not in $\W$. Such returns
+agree exactly with ``no motion'', so they bias scan matching towards zero velocity
+and are smeared along the path in the map. They are removed at ingest, before any
+trajectory exists, using only the points and the gyroscope.
+
+\paragraph{Idea.} When the sensor rotates, every world point moves in $\Lf$ (except on
+the rotation axis), while a sensor-fixed point stays put. A voxel of $\Lf$ that keeps
+being hit across windows separated by a large rotation, and that rays never pass
+through, is sensor-fixed.
+
+\paragraph{Grid and windows.} Use voxels $v$ of edge $s_b$ in $\Lf$, covering the ball
+$\norm{\vect{x}_\Lf}\le r_b$, with centres $\vect{c}_v$. Split the recording into
+windows $k$ of length $\tau$; the non-repetitive pattern covers the field of view
+densely within one window. For each window and voxel record
+\begin{itemize}
+  \item a hit, $h_{v,k}=1$, if at least $n_{\min}$ returns fall in $v$ \emph{or one of
+        its 26 neighbours} (this makes the test tolerant to sway up to about $s_b$);
+  \item a pass-through, $f_{v,k}=1$, if at least $n_{\min}$ rays along the direction of
+        $\vect{c}_v$ return beyond $\norm{\vect{c}_v}+s_b$, so $v$ was seen empty.
+\end{itemize}
+
+\paragraph{Rotation between windows.} The relative rotation of window $l$ with respect to
+window $k$ comes from the gyroscope alone, evaluated at the window midpoints:
+\begin{equation}
+  \mat{R}_{kl}=\prod_{j}\Exp\!\big((\tilde{\vect{\omega}}_j-\hat{\vect{b}}_g)\,\Delta t_j\big),
+  \label{eq:body-rot}
+\end{equation}
+with $\hat{\vect{b}}_g$ from the static start (\cref{sec:static-start}). Gyro drift over
+tens of seconds is irrelevant at this resolution. Rotation is used, not translation:
+translation along a corridor leaves wall points unmoved in $\Lf$, rotation does not.
+A world point at $\vect{c}_v$ moves by at least
+$d_{v,kl}=\norm{(\Rf{\Lf}{\B}\mat{R}_{kl}\Rf{\B}{\Lf}-\mat{I})\,\vect{c}_v}$
+between the windows (translation adds further motion except in contrived cases).
+The pair $(k,l)$ is \emph{informative} for $v$ when $d_{v,kl}\ge 3s_b$.
+
+\paragraph{Score.} Over a chunk of length $T_c$, with $\mathcal{P}_v$ the informative
+pairs for $v$,
+\begin{equation}
+  S_v=\frac{\sum_{(k,l)\in\mathcal{P}_v} h_{v,k}\,h_{v,l}}
+           {\sum_{(k,l)\in\mathcal{P}_v} \max(h_{v,k},h_{v,l})},
+  \qquad
+  F_v=\frac{\sum_k f_{v,k}}{\sum_k \max(h_{v,k},f_{v,k})}.
+  \label{eq:body-score}
+\end{equation}
+A sensor-fixed voxel has $S_v\approx1$ and $F_v\approx0$; a world voxel has $S_v$ near
+the chance level of being hit twice and, once the sensor has moved, $F_v>0$. The voxel
+is masked when
+\begin{equation}
+  |\mathcal{P}_v|\ge P_{\min},\qquad S_v\ge s_{\min},\qquad F_v\le f_{\max}.
+  \label{eq:body-test}
+\end{equation}
+The chunk mask $\mathcal{M}_c$ is the masked set dilated by one voxel, joined with a
+fixed rig mask $\mathcal{M}_0$ (a box or cylinder set once per rig in the config).
+Chunks overlap by half; a chunk with too little rotation (most voxels below
+$P_{\min}$) inherits the previous chunk's mask. Because $\mathcal{M}_c$ changes per
+chunk, a hand or pole moved between chunks is followed.
+\assume{Body-mask defaults: $s_b=5$\,cm, $r_b=2$\,m, $\tau=1$\,s, $n_{\min}=3$,
+$T_c=30$\,s, $P_{\min}=20$, $s_{\min}=0.7$, $f_{\max}=0.1$.}
+
+\paragraph{Use of the mask.} Returns falling in $\mathcal{M}_c$ are dropped and
+labelled \emph{sensor-fixed}. Rays that end in the mask give no free-space evidence
+beyond the mask (the body occludes the world), so the free-space terms of
+\cref{ch:route2,ch:route3} treat those directions as unobserved. Limbs that move
+substantially relative to the sensor are not sensor-fixed; they are left to the
+dynamic-object labels of \cref{sec:fs-votes}. Straight walking without rotation is
+covered by a second, translation-based pass once a trajectory exists
+(\cref{sec:body-pass2}).
+
 \begin{implbox}[ingest]
 \textbf{Input:} one or more bag directories. \textbf{Output:} per session,
 \begin{itemize}
   \item \texttt{points}: $t_i$ (int64 ns), $\vect{x}_{\Lf,i}$ (float32$\times$3),
         intensity (uint8), ring (uint16), sorted by $t_i$;
   \item \texttt{imu}: $t$ (int64 ns), $\tilde{\vect{\omega}}$, $\tilde{\vect{a}}$ (float64$\times$3), sorted;
-  \item metadata: $t_0$, $\Tf{\B}{\Lf}$, stamp source, detected rates.
+  \item metadata: $t_0$, $\Tf{\B}{\Lf}$, stamp source, detected rates;
+  \item body mask: per chunk, the masked voxel set of \cref{sec:body-mask}, and a
+        per-point \emph{sensor-fixed} flag.
 \end{itemize}
 Stored as Parquet or NPZ so later stages never touch the bag.\\[2pt]
 \textbf{Parameters:} topic names; min range (0.3\,m); max range (30\,m);
 max incidence (applied later, needs normals).\\[2pt]
 \textbf{Tests:} times non-decreasing; IMU rate stable to $\pm$5\%; stationary
 segment gives $\norm{\tilde{\vect{a}}}\approx g$ (resolves the unit question);
-re-projecting a synthetic cloud through \cref{eq:point-time} recovers the generator's times.
+re-projecting a synthetic cloud through \cref{eq:point-time} recovers the generator's times;
+the sensor-fixed rejection test of \cref{sec:eval-body}.
 \end{implbox}
