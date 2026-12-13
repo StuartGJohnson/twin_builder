@@ -1,0 +1,81 @@
+"""End-to-end ingest of a synthetic MCAP bag (implementation box "ingest")."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from twinlidar.ingest import load_ingest_config, run_ingest
+from twinlidar.ingest.ordering import OrderingError
+
+from ..helpers import read_column, read_yaml
+from .synth import SynthStreams, make_streams, write_bag
+
+
+@pytest.fixture(scope="module")
+def ingested(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, SynthStreams]:
+    root = tmp_path_factory.mktemp("synth")
+    streams = make_streams(seed=11, duration_s=20.0, a_true=2.0)
+    bag = root / "20261213_000000_synth"
+    write_bag(bag, streams)
+    session = root / "session"
+    run_ingest(session, [bag], load_ingest_config())
+    return session, streams
+
+
+def test_point_times_recover_generator(ingested: tuple[Path, SynthStreams]) -> None:
+    """Re-projecting through eq:point-time (with the clock map) recovers the true times."""
+    session, s = ingested
+    pts = session / "ingest" / "points.parquet"
+    t = read_column(pts, "t_ns")
+    xyz = np.c_[read_column(pts, "x"), read_column(pts, "y"), read_column(pts, "z")]
+    # Match stored points to generator points by coordinates (exact float32 copies).
+    gen = s.xyz
+    r = np.linalg.norm(gen.astype(np.float64), axis=1)
+    keep = (r >= 0.3) & (r <= 30.0)
+    true = s.point_true_ns[keep]
+    gen_k = gen[keep]
+    order_gen = np.lexsort((gen_k[:, 2], gen_k[:, 1], gen_k[:, 0]))
+    order_st = np.lexsort((xyz[:, 2], xyz[:, 1], xyz[:, 0]))
+    np.testing.assert_array_equal(xyz[order_st], gen_k[order_gen])
+    err = np.abs(t[order_st] - true[order_gen]) * 1e-9
+    assert err.max() < 20e-6, err.max()
+
+
+def test_stored_times_non_decreasing(ingested: tuple[Path, SynthStreams]) -> None:
+    session, _ = ingested
+    t = read_column(session / "ingest" / "points.parquet", "t_ns")
+    assert np.all(np.diff(t) >= 0)
+    ti = read_column(session / "ingest" / "imu.parquet", "t_ns")
+    assert np.all(np.diff(ti) >= 0)
+
+
+def test_meta_clock_and_rates(ingested: tuple[Path, SynthStreams]) -> None:
+    session, _ = ingested
+    meta = read_yaml(session / "ingest" / "meta.yaml")
+    piece = meta["clock"][0]["pieces"][0]
+    assert abs(piece["scale"] - 2.0) / 2.0 < 1e-5
+    assert meta["clock"][0]["cloud_scale_rel_diff"] < 1e-4
+    assert meta["stamp_source"] == "hardware"
+    assert meta["rates"]["imu_rate_stable"]  # IMU rate stable to +-5%
+    assert abs(meta["rates"]["imu"]["rate_hz"] - 250.0) < 2.5
+    assert abs(meta["rates"]["points"]["rate_hz"] - 64_000) / 64_000 < 0.1
+    assert meta["static_start"]["found"]
+    assert meta["static_start"]["acc_unit_inferred"] == "m/s^2"
+    assert (session / "ingest" / "provenance.yaml").exists()
+    assert (session / "ingest" / "body_mask.npz").exists()
+
+
+def test_large_backward_step_fails_ingest(tmp_path: Path) -> None:
+    s = make_streams(seed=12, duration_s=3.0)
+    t = s.time_s.astype(np.float64)
+    a = int(s.offsets[3])
+    t[a + 900 : int(s.offsets[4])] -= 8e-4  # 0.8 ms backward step inside cloud 3
+    s = replace(s, time_s=t.astype(np.float32))
+    bag = tmp_path / "bad"
+    write_bag(bag, s)
+    with pytest.raises(OrderingError):
+        run_ingest(tmp_path / "session", [bag], load_ingest_config())

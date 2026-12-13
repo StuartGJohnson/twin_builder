@@ -1,0 +1,59 @@
+# Ingest stage defaults (spec Chapter 3, implementation box "ingest").
+# Values marked [A] are spec \assume{} items; [M] were measured on the reference bag
+# 20261213_135323_test; [I] are implementation choices the spec leaves open.
+
+topics:
+  cloud: /unilidar/cloud
+  imu: /unilidar/imu
+
+ranges:
+  min_m: 0.3            # self-occlusion radius, sec:noise
+  max_m: 30.0           # sec:noise / implementation box
+
+extrinsic:
+  # p^B_{B L}: lidar origin in the body (IMU) frame, eq:extrinsic. Axes parallel.
+  p_BL_m: [0.007698, 0.014655, -0.00667]
+
+clock:                  # sec:hw-clock
+  fit_messages: imu     # the stream fitted for the session map (eq:clock-lp)
+  scale_agreement: 1.0e-4     # |a_cloud - a_imu| / a_imu must not exceed this
+  window_s: 60.0              # piecewise windows if the envelope drifts
+  envelope_probe_s: 10.0      # [I] window for the envelope-drift probe
+  envelope_drift_max_s: 1.0e-3  # [I] largest min-residual in any probe window
+  reset_jump_s: 5.0           # [I] forward hardware-stamp jump that starts a new piece
+  reorder_max_s: 1.0          # [I] backward stamp step beyond this is a reset, not reordering
+
+ordering:               # sec:point-time, paragraph Ordering
+  max_backward_s: 5.0e-4      # hardware scale
+  packet_size: 300            # returns per packet
+  max_dropped_per_packet: 40  # [I][M] up to 35 seen; packet-boundary tolerance
+  step_tolerance: 0.05        # [I] fraction of the in-packet increment
+
+health:                 # sec:health
+  nominal_point_rate_hz: 64000.0   # L2 product page
+  nominal_imu_rate_hz: 250.0       # [M] 2.000 ms hardware steps at scale ~2
+  min_rate_fraction: 0.9
+  max_gap_s: 0.05
+  imu_rate_stability: 0.05         # implementation box: IMU rate stable to +-5%
+
+static_start:           # sec:static-start (used here for the gyro bias of eq:body-rot)
+  min_duration_s: 0.5
+  max_gyro_norm_rad_s: 0.02
+  max_acc_deviation_m_s2: 0.2
+  fallback_duration_s: 1.0
+  gravity_m_s2: 9.80665
+
+body_mask:              # sec:body-mask; [A] defaults
+  enabled: true
+  voxel_m: 0.05         # s_b
+  radius_m: 2.0         # r_b
+  window_s: 1.0         # tau
+  min_hits: 3           # n_min
+  chunk_s: 30.0         # T_c
+  min_pairs: 20         # P_min
+  min_score: 0.7        # s_min
+  max_free: 0.1         # f_max
+  informative_factor: 3.0      # pair informative when d >= factor * s_b
+  inherit_fraction: 0.5        # [I] chunk inherits when fewer hit voxels than this reach P_min
+  # Fixed rig mask M_0: axis-aligned boxes in the lidar frame, [xmin, ymin, zmin, xmax, ymax, zmax] (m).
+  rig_boxes: []

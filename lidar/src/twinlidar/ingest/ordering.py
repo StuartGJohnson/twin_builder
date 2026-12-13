@@ -1,0 +1,111 @@
+"""Per-cloud point-time ordering check, spec sec:point-time (paragraph Ordering).
+
+Within a packet of at most ``packet_size`` returns, consecutive ``time`` values
+step by a whole multiple of the packet's increment (a multiple above one means
+returns were dropped). At packet boundaries the step is irregular and may be
+negative. The spec tolerates backward steps up to ``max_backward_s`` at packet
+boundaries and rejects larger ones, or any backward step inside a packet.
+
+Packet boundaries are not marked in the cloud, so they are inferred:
+
+* a step is *regular* when it is a whole multiple (>= 1) of the cloud's median
+  positive step, within ``step_tolerance`` of that increment; every other step is
+  a boundary candidate;
+* the run of returns since the previous candidate (or the cloud start) has length
+  L. A boundary ends a whole number m of packets less the returns dropped from
+  them (m > 1 when a boundary step happens to look regular), so with
+  m = ceil(L / packet_size), m (packet_size - max_dropped_per_packet) <= L.
+  (On the reference bag, all 2110 irregular steps satisfied this with at most
+  35 dropped returns per packet.) For runs of many packets the test loosens; a
+  backward step mid-packet after several unmarked boundaries can pass.
+
+A backward step is at a packet boundary when its run length passes that test,
+and inside a packet otherwise.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+from jaxtyping import Float32, Float64
+
+
+class OrderingError(RuntimeError):
+    """Point times violate the ordering rules of sec:point-time."""
+
+
+@dataclass(frozen=True)
+class CloudOrdering:
+    """Ordering summary of one cloud (hardware time scale).
+
+    Attributes:
+        increment_s: median positive step between returns (s).
+        n_backward: backward steps found at packet boundaries.
+        max_backward_s: largest backward step size (s, positive), 0 if none.
+        errors: human-readable violations; empty when the cloud is acceptable.
+    """
+
+    increment_s: float
+    n_backward: int
+    max_backward_s: float
+    errors: tuple[str, ...]
+
+
+def check_cloud_ordering(
+    time_s: Float32[np.ndarray, " N"] | Float64[np.ndarray, " N"],
+    *,
+    max_backward_s: float,
+    packet_size: int,
+    max_dropped_per_packet: int,
+    step_tolerance: float,
+) -> CloudOrdering:
+    """Check one cloud's per-point ``time`` field (s, hardware scale, relative to its stamp).
+
+    Args:
+        time_s: the PointCloud2 ``time`` field in message order, shape (N,).
+        max_backward_s: largest tolerated backward step at a packet boundary (s).
+        packet_size: returns per packet (300 for the L2).
+        max_dropped_per_packet: tolerance on run lengths at packet boundaries.
+        step_tolerance: allowed deviation of a regular step from a whole number of
+            increments, as a fraction of the increment.
+
+    Returns:
+        The ordering summary; ``errors`` lists every violation.
+    """
+    t = np.asarray(time_s, dtype=np.float64)
+    if t.shape[0] < 2:
+        return CloudOrdering(0.0, 0, 0.0, ())
+    d = np.diff(t)
+    positive = d[d > 0.0]
+    if positive.shape[0] == 0:
+        return CloudOrdering(0.0, 0, 0.0, ("no positive time step in cloud",))
+    inc = float(np.median(positive))
+    q = d / inc
+    regular = (np.abs(q - np.rint(q)) <= step_tolerance) & (np.rint(q) >= 1.0)
+    cand = np.flatnonzero(~regular)  # step index j: between point j and j+1
+    run_start = np.r_[0, cand[:-1] + 1]
+    run_len = cand + 1 - run_start  # returns from the previous boundary to point j
+    m = -(-run_len // packet_size)  # ceil
+    at_boundary = run_len >= m * (packet_size - max_dropped_per_packet)
+
+    backward = d[cand] < 0.0
+    errors: list[str] = []
+    for j, length in zip(
+        cand[backward & ~at_boundary].tolist(),
+        run_len[backward & ~at_boundary].tolist(),
+        strict=True,
+    ):
+        errors.append(
+            f"backward step of {-d[j] * 1e6:.1f} us inside a packet "
+            f"(after return {j}, {length} returns since the previous boundary)"
+        )
+    big = backward & (-d[cand] > max_backward_s)
+    for j in cand[big].tolist():
+        errors.append(
+            f"backward step of {-d[j] * 1e6:.1f} us at return {j} exceeds "
+            f"{max_backward_s * 1e6:.0f} us"
+        )
+    n_back = int(np.count_nonzero(backward))
+    max_back = float(-d[cand[backward]].min()) if n_back else 0.0
+    return CloudOrdering(inc, n_back, max_back, tuple(errors))

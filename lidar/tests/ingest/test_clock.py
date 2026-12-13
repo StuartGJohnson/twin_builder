@@ -1,0 +1,116 @@
+"""Clock-map tests, spec sec:hw-clock and the ingest implementation box."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from twinlidar import _libs
+from twinlidar.ingest.clock import (
+    affine_piece,
+    fit_affine_envelope,
+    fit_clock_map,
+)
+
+from .synth import H0_NS, T0_NS, delays
+
+
+def _stream(
+    seed: int, a_true: float, duration_s: float, rate_hz: float, latency_s: float = 0.0
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    rng = np.random.default_rng(seed)
+    n = int(duration_s * rate_hz)
+    true = T0_NS + np.rint(np.arange(n) / rate_hz * 1e9).astype(np.int64)
+    true += rng.integers(-20_000, 20_000, n)  # sampling jitter
+    true.sort()
+    h = H0_NS + np.rint((true - T0_NS) / a_true).astype(np.int64)
+    r = true + round(latency_s * 1e9) + delays(rng, n)
+    return h, r, true
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_recovers_half_rate_clock(seed: int) -> None:
+    """Scale 0.5 (map a = 2) and offset recovered to 1e-6 relative under one-sided delays."""
+    duration = 60.0
+    h, r, true = _stream(seed, 2.0, duration, 250.0)
+    a, h_ref, t_ref = fit_affine_envelope(h, r)
+    assert abs(a - 2.0) / 2.0 < 1e-6
+    mapped = t_ref + np.rint(a * (h - h_ref)).astype(np.int64)
+    # Offset: mapped time error relative to the session length.
+    assert np.max(np.abs(mapped - true)) * 1e-9 / duration < 1e-6
+
+
+def test_matches_linear_programme() -> None:
+    """The exact hull solution equals eq:clock-lp solved by HiGHS."""
+    h, r, _ = _stream(3, 1.995, 5.0, 250.0)
+    a, h_ref, t_ref = fit_affine_envelope(h, r)
+    x = (h - h[0]).astype(np.float64) * 1e-9
+    y = (r - r[0]).astype(np.float64) * 1e-9
+    n = x.shape[0]
+    # min sum(y - a x - b)  <=>  max a sum(x) + n b,  s.t. a x + b <= y
+    res = _libs.optimize().linprog(
+        [-x.sum(), -n],
+        A_ub=np.c_[x, np.ones(n)],
+        b_ub=y,
+        bounds=[(None, None), (None, None)],
+        method="highs",
+    )
+    assert bool(res.success)
+    a_lp, b_lp = float(res.x[0]), float(res.x[1])
+    assert abs(a - a_lp) < 1e-7
+    b_ours = (t_ref + a * (h[0] - h_ref) - r[0]) * 1e-9
+    assert abs(b_ours - b_lp) < 1e-7
+
+
+def test_imu_and_cloud_fits_agree() -> None:
+    """Cloud messages (12 Hz, 80 ms publication latency) give the IMU's scale to 1e-4."""
+    hi, ri, _ = _stream(4, 1.983, 30.0, 250.0)
+    hc, rc, _ = _stream(5, 1.983, 30.0, 12.0, latency_s=0.080)
+    a_i = float(affine_piece(hi, ri).slopes(hi[:1])[0])
+    a_c = float(affine_piece(hc, rc).slopes(hc[:1])[0])
+    assert abs(a_c - a_i) / a_i < 1e-4
+
+
+def test_drifting_scale_is_refitted_piecewise() -> None:
+    """A scale drifting by 0.02% over 300 s trips the drift probe and is fitted piecewise."""
+    rng = np.random.default_rng(6)
+    n = 300 * 250
+    true = T0_NS + np.rint(np.arange(n) / 250.0 * 1e9).astype(np.int64)
+    tau = (true - T0_NS) * 1e-9
+    # h(t) with a slowly changing rate: dh/dt = 0.5 (1 + 2e-4 t / 300).
+    h_s = 0.5 * (tau + 1e-4 * tau**2 / 300.0)
+    h = H0_NS + np.rint(h_s * 1e9).astype(np.int64)
+    r = true + delays(rng, n)
+    cmap, stats, piecewise = fit_clock_map(
+        h,
+        r,
+        reset_jump_ns=5 * 10**9,
+        reorder_max_ns=10**9,
+        window_ns=60 * 10**9,
+        probe_ns=10 * 10**9,
+        drift_max_s=1e-3,
+    )
+    assert piecewise == [True]
+    err = np.abs(cmap.apply(h, r) - true) * 1e-9
+    assert err.max() < 1e-3  # chord error of 60 s windows ~0.3 ms, plus delays
+    assert stats[0].drift_s < 1e-3
+
+
+def test_clock_reset_starts_new_piece() -> None:
+    h1, r1, t1 = _stream(7, 2.0, 10.0, 250.0)
+    h2, r2, t2 = _stream(8, 2.0, 10.0, 250.0)
+    shift = 12 * 10**9  # second part recorded 12 s later, hardware clock reset to H0
+    h = np.r_[h1, h2]
+    r = np.r_[r1, r2 + shift]
+    true = np.r_[t1, t2 + shift]
+    cmap, _, _ = fit_clock_map(
+        h,
+        r,
+        reset_jump_ns=5 * 10**9,
+        reorder_max_ns=10**9,
+        window_ns=60 * 10**9,
+        probe_ns=10 * 10**9,
+        drift_max_s=1e-3,
+    )
+    assert len(cmap.pieces) == 2
+    assert np.max(np.abs(cmap.apply(h, r) - true)) < 100_000  # 0.1 ms

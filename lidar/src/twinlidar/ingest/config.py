@@ -1,0 +1,97 @@
+"""Ingest configuration records; defaults in ``configs/ingest.yaml``."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from twinlidar.config import DEFAULT_CONFIG_DIR, load_stage_config
+
+
+@dataclass(frozen=True)
+class TopicsConfig:
+    cloud: str
+    imu: str
+
+
+@dataclass(frozen=True)
+class RangesConfig:
+    min_m: float
+    max_m: float
+
+
+@dataclass(frozen=True)
+class ExtrinsicConfig:
+    p_BL_m: tuple[float, float, float]
+
+
+@dataclass(frozen=True)
+class ClockConfig:
+    fit_messages: str
+    scale_agreement: float
+    window_s: float
+    envelope_probe_s: float
+    envelope_drift_max_s: float
+    reset_jump_s: float
+    reorder_max_s: float
+
+
+@dataclass(frozen=True)
+class OrderingConfig:
+    max_backward_s: float
+    packet_size: int
+    max_dropped_per_packet: int
+    step_tolerance: float
+
+
+@dataclass(frozen=True)
+class HealthConfig:
+    nominal_point_rate_hz: float
+    nominal_imu_rate_hz: float
+    min_rate_fraction: float
+    max_gap_s: float
+    imu_rate_stability: float
+
+
+@dataclass(frozen=True)
+class StaticStartConfig:
+    min_duration_s: float
+    max_gyro_norm_rad_s: float
+    max_acc_deviation_m_s2: float
+    fallback_duration_s: float
+    gravity_m_s2: float
+
+
+@dataclass(frozen=True)
+class BodyMaskConfig:
+    enabled: bool
+    voxel_m: float
+    radius_m: float
+    window_s: float
+    min_hits: int
+    chunk_s: float
+    min_pairs: int
+    min_score: float
+    max_free: float
+    informative_factor: float
+    inherit_fraction: float
+    rig_boxes: tuple[tuple[float, float, float, float, float, float], ...]
+
+
+@dataclass(frozen=True)
+class IngestConfig:
+    topics: TopicsConfig
+    ranges: RangesConfig
+    extrinsic: ExtrinsicConfig
+    clock: ClockConfig
+    ordering: OrderingConfig
+    health: HealthConfig
+    static_start: StaticStartConfig
+    body_mask: BodyMaskConfig
+
+
+def load_ingest_config(
+    override: Path | None = None, config_dir: Path = DEFAULT_CONFIG_DIR
+) -> IngestConfig:
+    """Load the ingest defaults, with an optional override file."""
+    return load_stage_config(IngestConfig, "ingest", override, config_dir)
