@@ -63,6 +63,34 @@ of the two must agree within 10\%.
 \assume{Pass thresholds of the sensor-fixed test as above; to be tightened once real
 data is available.}
 
+\section{Reference recordings}
+\label{sec:reference-bags}
+Real recordings used by tests and evaluation live in \texttt{bags/} at the repository
+root (ignored by git; copied between machines by hand). Each starts with about 5\,s
+held still, is recorded with \texttt{use\_system\_timestamp:=false}, and is named
+\texttt{YYYYMMDD\_HHMMSS\_<scene>}. Tests refer to bags by name and are skipped, not
+failed, when a bag is absent.
+\begin{center}
+\begin{tabularx}{\textwidth}{@{}llX@{}}
+\toprule
+Name & Length & Purpose and tests \\
+\midrule
+\texttt{20261213\_135323\_test} & 10\,s & Timing and ingest fixture: clock map
+  (\cref{sec:hw-clock}), point-time ordering (\cref{sec:point-time}); 126 clouds. \\
+\emph{to record: room loop} & 60\,s & Closed loop in a furnished room; trajectory,
+  loop closure, surface thickness. \\
+\emph{to record: corridor, operator out} & 30--60\,s & Straight walk, little
+  rotation; baseline for \cref{sec:eval-body}. \\
+\emph{to record: corridor, operator in} & 30--60\,s & Same route with the operator
+  in view; \cref{sec:eval-body} real-data check. \\
+\emph{to record: ghost walls} & any & A route on which \texttt{point\_lio\_ros2}
+  produced duplicated walls; free-space violation rate, revisit consistency. \\
+\emph{to record: outdoor} & 60\,s & Terrain and vegetation; non-planar regions,
+  Route~3. \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
 \begin{implbox}[evaluation]
 \textbf{Output:} one JSON report per run with all metrics, plus histograms as PNG.
 Every pipeline stage writes its intermediate metrics so regressions can be traced to

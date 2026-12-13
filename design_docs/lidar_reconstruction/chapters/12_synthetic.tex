@@ -47,6 +47,9 @@ spline, angular velocity and acceleration are exact.
 \section{Fault injection}
 \begin{itemize}
   \item a constant clock offset (e.g.\ 3\,ms);
+  \item a hardware clock running at half rate (\cref{sec:hw-clock}), with bag receive
+        times carrying exponential transport delays (mean 1\,ms) plus occasional
+        10--50\,ms stalls;
   \item dropped packets (100\,ms gaps);
   \item a ghost: one 2\,s segment of returns placed with a pose offset of 0.1--0.5\,m
         and $2$--$10^\circ$;

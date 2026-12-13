@@ -59,9 +59,32 @@ stamp $t_c$ is
 \end{equation}
 where $\Delta t_i$ is the point's \texttt{time} field and $\lfloor\cdot\rceil$ rounds
 to the nearest nanosecond.
-\assume{In the assembled cloud the \texttt{time} field is relative to the cloud
-header stamp, as the SDK header comment states, and not to its own packet's start.
-The ingest stage verifies that $t_i$ is non-decreasing within and across clouds.}
+In the assembled cloud the \texttt{time} field is relative to the cloud header stamp,
+as the SDK header comment states. This was confirmed on a 10\,s test bag (126 clouds,
+2026-12-13): each cloud's span of \texttt{time} equals the spacing of consecutive
+header stamps to within 0.1\%, and consecutive clouds tile with no gap or overlap.
+Both the stamps and the \texttt{time} field are on the hardware clock's scale
+(\cref{sec:hw-clock}).
+
+\paragraph{Ordering.} Within a 300-point packet the \texttt{time} values strictly
+increase, but at packet boundaries they can step backwards: in the test bag, 120 of
+126 clouds had 2--3 backward steps of 1--190\,\textmu s (hardware scale), always at or
+next to a packet boundary. Each packet's \texttt{time\_increment} apparently overshoots
+the start of the next packet slightly. Ingest therefore
+\begin{itemize}
+  \item tolerates backward steps up to 0.5\,ms (hardware scale) at packet boundaries
+        and fails on any larger step, or on any backward step inside a packet;
+  \item sorts returns by time (stable sort) before storage, so that later stages
+        can assume non-decreasing times;
+  \item records the count and largest size of backward steps per cloud in the
+        health report (\cref{sec:health}).
+\end{itemize}
+The resulting timing ambiguity, at most about 0.4\,ms real time, displaces a point at
+10\,m by about 1\,cm at $180^\circ$/s rotation and much less at normal handheld
+rates, so it is not corrected in v1.
+\open{If the overlap is a systematic bias in \texttt{time\_increment}, rescale each
+packet's offsets so that the packet exactly fills the interval up to the next
+packet's start. Decide after measuring the bias over several bags.}
 
 \paragraph{Stamp source.} The driver parameter \texttt{use\_system\_timestamp}
 (default \texttt{true}) selects the cloud stamp:
@@ -71,7 +94,8 @@ The ingest stage verifies that $t_i$ is non-decreasing within and across clouds.
   \item \texttt{false}: $t_c$ is the lidar hardware timestamp of the packet.
 \end{itemize}
 \textbf{Recommendation:} record with \texttt{use\_system\_timestamp:=false}, so that
-point times come from the sensor clock. Host-clock jitter of even 1\,ms moves a
+point times come from the sensor clock, and map that clock to host time at ingest
+(\cref{sec:hw-clock}). Host-clock jitter of even 1\,ms moves a
 point at 10\,m by several millimetres under normal handheld rotation.
 \open{With \texttt{use\_system\_timestamp:=false}, are IMU stamps also from the
 lidar hardware clock? (The IMU stamp is set inside the closed-source SDK library.)
@@ -89,6 +113,59 @@ $\delta_{\Lf\B}$ is constant per session with a zero-mean Gaussian prior
 ($\sigma=5$\,ms). If both streams use the hardware clock, it is expected to be
 near zero and is kept as a check. A linear drift term is not modelled in v1.
 \assume{Clock drift between lidar and IMU over one session is below 0.1\,ms.}
+
+\section{Hardware clock rate}
+\label{sec:hw-clock}
+The L2 hardware clock does not run at real-time rate. Users report that it advances
+about 0.501\,s per real second: IMU stamps step by 2.000\,ms while packets arrive
+every 3.99\,ms, and point packets step by 2.33\,ms while arriving every 4.65\,ms
+(Kovari Industries, \texttt{unilidar\_sdk2} pull request~4,
+\url{https://github.com/Kovari-Industries/unilidar_sdk2/pull/4}). Another driver,
+\texttt{l2lidar\_node}, applies a default time scale of $2/1$. Raw hardware stamps
+therefore halve every velocity and quarter every acceleration seen by the pipeline,
+and an offset correction alone leaves a growing error. The driver's
+\texttt{use\_system\_timestamp:=true} avoids the scale but adds transport jitter
+(\cref{sec:point-time}).
+
+\paragraph{Affine clock map.} Every bag message carries two times: the hardware
+stamp $h_k$ in its header and the recorder's receive time $r_k$ (the MCAP log time,
+host clock). Receive time is the true time plus a non-negative transport delay, so
+\begin{equation}
+  r_k = a\,h_k + b + d_k,\qquad d_k\ge 0 .
+  \label{eq:clock-map}
+\end{equation}
+The map $(a,b)$ is the lower envelope of the points $(h_k,r_k)$, found by the linear
+programme
+\begin{equation}
+  \min_{a,b}\ \sum_k \big(r_k-a\,h_k-b\big)
+  \quad\text{s.t.}\quad r_k-a\,h_k-b\ge 0\ \ \forall k,
+  \label{eq:clock-lp}
+\end{equation}
+which touches the messages with the least delay and ignores the delayed ones. Offline,
+it is fitted over the whole session (not a sliding window), using IMU messages, which
+are the most frequent. All times are then mapped:
+$t = a\,h + b$ for IMU and cloud stamps, and $\Delta t_i \mapsto a\,\Delta t_i$ for the
+per-point \texttt{time} field, which is on the hardware scale too. On the 10\,s
+test bag three independent checks gave a ratio of 2.00: points per cloud against the
+\texttt{time} span at 64\,000 returns/s; the median step between returns (7.73\,\textmu s
+against 15.6\,\textmu s); and the \texttt{time} span against the real spacing of
+clouds (42.1 against 83.5\,ms). The second check does not depend on the nominal point
+rate, which rules out dropped returns as an explanation. The scale $a$ is
+\emph{fitted}, not fixed at 2: a 0.25\% error in $a$ (as between 2 and the reported
+1.995) is 25\,ms over 10\,s. The offset $b$ is fitted too, so no time origin is
+chosen by hand (the hardware clock started about 0.3\,s behind host time on the test
+bag and then drifts at half speed).
+
+\paragraph{Checks.} Fit the cloud messages separately: their $a$ must agree with the
+IMU fit to $10^{-4}$, which also answers the open question of \cref{sec:point-time}
+on whether both streams share the hardware clock. The residuals $r_k-a\,h_k-b$ give
+the transport-delay distribution; a positive trend over the session means the scale
+drifts, in which case the fit is made piecewise over 60\,s windows joined
+continuously. Session gaps or clock resets (a jump in $h_k$) start a new piece.
+After mapping, the offset $\delta_{\Lf\B}$ of \cref{sec:clock-model} absorbs only the
+small constant latency between the streams.
+\assume{The clock map is affine within a session, with $a\approx1.995$; to be
+confirmed on our own unit.}
 
 \section{Lidar--IMU extrinsic}
 \label{sec:extrinsic}
@@ -238,14 +315,18 @@ covered by a second, translation-based pass once a trajectory exists
   \item \texttt{points}: $t_i$ (int64 ns), $\vect{x}_{\Lf,i}$ (float32$\times$3),
         intensity (uint8), ring (uint16), sorted by $t_i$;
   \item \texttt{imu}: $t$ (int64 ns), $\tilde{\vect{\omega}}$, $\tilde{\vect{a}}$ (float64$\times$3), sorted;
-  \item metadata: $t_0$, $\Tf{\B}{\Lf}$, stamp source, detected rates;
+  \item metadata: $t_0$, $\Tf{\B}{\Lf}$, stamp source, clock map $(a,b)$ and its
+        residual statistics, detected rates;
   \item body mask: per chunk, the masked voxel set of \cref{sec:body-mask}, and a
         per-point \emph{sensor-fixed} flag.
 \end{itemize}
 Stored as Parquet or NPZ so later stages never touch the bag.\\[2pt]
 \textbf{Parameters:} topic names; min range (0.3\,m); max range (30\,m);
 max incidence (applied later, needs normals).\\[2pt]
-\textbf{Tests:} times non-decreasing; IMU rate stable to $\pm$5\%; stationary
+\textbf{Tests:} clock map recovers a synthetic scale of 0.5 and offset to
+$10^{-6}$ relative under one-sided random delays; IMU and cloud fits agree;
+stored times non-decreasing; boundary backward steps above 0.5\,ms, or any inside a
+packet, are reported as errors; IMU rate stable to $\pm$5\%; stationary
 segment gives $\norm{\tilde{\vect{a}}}\approx g$ (resolves the unit question);
 re-projecting a synthetic cloud through \cref{eq:point-time} recovers the generator's times;
 the sensor-fixed rejection test of \cref{sec:eval-body}.
