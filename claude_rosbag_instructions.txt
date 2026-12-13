@@ -1,0 +1,12 @@
+Make a data collection ros2 package, but keep it to a launch file, not a component. Place in src/data_collector/, an ament_python package whose main content is launch/record.launch.py. That launch file:
+	* launches the lidar using the unitree_lidar_ros2 launch_custom.py launch file. 
+	(see src/unilidar_sdk2/unitree_lidar_ros2/src/unitree_lidar_ros2/launch/launch_custom.py)
+	* starts ros2 bag record -s mcap on the cloud and IMU topics via ExecuteProcess, with the output name built from a date-and-scene argument; Record unilidar/cloud and unilidar/imu with ros2 bag record -s mcap. Add raw packets too if the driver publishes them, since they carry the mirror calibration.
+	* exposes launch arguments for scene name (default "test"), output directory (default pwd) and topics (default above).
+
+Section 3.2 of the spec in design_docs/lidar_reconstruction/main.tex ("Recorded data") lists what's assumed about the recording.
+
+This package will be built and run via the system ros2 (base python env) after: source /opt/ros/humble/setup.bash. execution will, of course, follow after source install/setup.bash.
+
+You are welcome to test this package after appropriate sourcing. The lidar is up and running and on the network.
+I would suggest no longer than 10 seconds of recording.
