@@ -13,18 +13,33 @@ quality record per window. Tests can substitute the ground-truth spline.
 
 \section{Static start}
 \label{sec:static-start}
-The first stationary interval of at least 0.5\,s is detected where the gyro norm
-stays below 0.02\,rad/s and $\big|\norm{\tilde{\vect{a}}}-g\big|<0.2$\,m/s$^2$. Over that
-interval, with means $\bar{\vect{\omega}}$ and $\bar{\vect{a}}$:
+Stillness is detected from the \emph{spread} of the readings, not their size: the
+gyro bias (0.028\,rad/s on our unit) and an uncalibrated accelerometer both shift the
+means. The first interval of at least 0.5\,s is static where, over a sliding 0.5\,s
+window with means $\bar{\vect{\omega}}$ and $\bar{\vect{a}}$,
+\begin{equation}
+  \operatorname{rms}_j\norm{\tilde{\vect{\omega}}_j-\bar{\vect{\omega}}}<\epsilon_\omega,
+  \qquad
+  \operatorname{rms}_j\norm{\tilde{\vect{a}}_j-\bar{\vect{a}}}<\epsilon_a,
+  \qquad
+  \big|\norm{\bar{\vect{a}}}-g\big|<0.05\,g .
+  \label{eq:static-test}
+\end{equation}
+The last condition is only a sanity check on units and calibration. Over that interval:
 \begin{itemize}
-  \item gyro bias $\vect{b}_g=\bar{\vect{\omega}}$; accelerometer bias $\vect{b}_a=\vect{0}$;
+  \item gyro bias $\vect{b}_g=\bar{\vect{\omega}}$;
+  \item accelerometer bias $\vect{b}_a=\bar{\vect{a}}-g\,\bar{\vect{a}}/\norm{\bar{\vect{a}}}$
+        (the part of the reading along gravity in excess of $g$; near zero when
+        a calibration file is used);
   \item initial rotation $\mat{R}_0$: the smallest rotation taking
         $\bar{\vect{a}}/\norm{\bar{\vect{a}}}$ to $(0,0,1)$, which fixes roll and pitch
         with zero yaw (the gauge of \cref{sec:gauge});
   \item $\vect{p}_0=\vect{0}$, zero velocity.
 \end{itemize}
 \assume{Every recording starts with the rig held still for at least 0.5\,s. If not,
-the first second is treated as quasi-static and a warning is raised.}
+the first second is treated as quasi-static and a warning is raised. Defaults
+$\epsilon_\omega=0.01$\,rad/s and $\epsilon_a=0.05$\,m/s$^2$, to be set from the
+measured noise of a resting bag (about three times its RMS).}
 
 The initial map is built from the static interval's returns, placed with
 $\mat{R}_0$ and $\vect{p}_0$.

@@ -70,6 +70,7 @@ PyPose & Apache-2.0 & Lie tensors (optional) \\
 scikit-image & BSD-3-Clause & marching cubes \\
 mcap & MIT & bag reading \\
 rosbags & Apache-2.0 & bag reading \\
+ruamel.yaml & MIT & configuration files \\
 jaxtyping & MIT & array shape annotations \\
 ruff, pyright & MIT & lint, type checking (development only) \\
 unilidar\_sdk2 & BSD-3-Clause & driver reference (recording only) \\
@@ -216,7 +217,8 @@ Path & Writer & Content \\
 \midrule
 \texttt{ingest/points.parquet} & ingest & \cref{sec:recorded} point table, sorted by time \\
 \texttt{ingest/imu.parquet} & ingest & IMU table, sorted by time \\
-\texttt{ingest/meta.yaml} & ingest & $t_0$, $\Tf{\B}{\Lf}$, stamp source, rates, health flags \\
+\texttt{ingest/meta.yaml} & ingest & $t_0$, $\Tf{\B}{\Lf}$, stamp source, clock map, accelerometer calibration used, rates, health flags \\
+\texttt{ingest/clouds.parquet} & ingest & per-cloud statistics (\cref{sec:point-time}) \\
 \texttt{ingest/body\_mask.npz} & ingest & per-chunk sensor-fixed voxel sets (\cref{sec:body-mask}) \\
 \texttt{init/trajectory.npz} & init & trajectory file (below) \\
 \texttt{init/body\_mask.npz} & init & ingest mask plus second-pass voxels (\cref{sec:body-pass2}) \\
