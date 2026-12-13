@@ -12,6 +12,10 @@ Builds offline digital twins of real spaces from a handheld Unitree L2 lidar
   to record bags. Built with colcon.
   `src/unilidar_sdk2` is a git submodule of Unitree's upstream repository: read
   it for reference, never modify it.
+  Our own ROS packages (e.g. `src/data_collector`, recording launch files) must
+  build and run on both ROS 2 Humble (Ubuntu 22.04, the test workstation) and
+  Jazzy (Ubuntu 24.04, the Raspberry Pi 5 capture rig). Avoid distro-specific
+  APIs; where unavoidable, branch on `ROS_DISTRO`.
 - `lidar/` - the offline processing package (`twinlidar`). It has its own
   `CLAUDE.md` with the rules for working there. It is marked `COLCON_IGNORE`.
 
