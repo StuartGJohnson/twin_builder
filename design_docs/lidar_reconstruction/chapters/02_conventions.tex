@@ -137,8 +137,11 @@ is the angular velocity of $\B$ relative to $\W$ expressed in $\B$
 are slowly varying biases (random walks), and $\vect{n}_a,\vect{n}_g$ are white noise.
 A stationary, level IMU therefore reads $\tilde{\vect{a}}\approx(0,0,+g)$.
 \assume{The L2 IMU reports angular velocity in rad/s.}
-\open{Does the L2 IMU report linear acceleration in $\mathrm{m/s^2}$ or in units of $g$?
-Settle from a stationary sample bag (norm $\approx9.81$ or $\approx1$).}
+The L2 IMU reports linear acceleration in $\mathrm{m/s^2}$: at rest the norm reads
+10.13--10.16 on our unit (test bag of \cref{sec:reference-bags}). That is 3.5\% above
+$g$, so the accelerometer needs calibration (\cref{sec:imu-calib}). The measurements
+$\tilde{\vect{a}}$ in \cref{eq:acc-model} are the \emph{calibrated} values written by
+ingest.
 
 \section{Gauge}
 \label{sec:gauge}

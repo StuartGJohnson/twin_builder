@@ -164,8 +164,9 @@ drifts, in which case the fit is made piecewise over 60\,s windows joined
 continuously. Session gaps or clock resets (a jump in $h_k$) start a new piece.
 After mapping, the offset $\delta_{\Lf\B}$ of \cref{sec:clock-model} absorbs only the
 small constant latency between the streams.
-\assume{The clock map is affine within a session, with $a\approx1.995$; to be
-confirmed on our own unit.}
+On our unit the fit gives $a=1.983$, 0.6\% from the reported 1.995 (about 60\,ms
+over 10\,s), which confirms that the scale must be fitted per unit and session.
+\assume{The clock map is affine within a session.}
 
 \section{Lidar--IMU extrinsic}
 \label{sec:extrinsic}
@@ -232,6 +233,36 @@ Initial values: $\sigma_r=1$\,cm, $\sigma_\perp=1.5$\,mrad.
 Returns with $\gamma_i>80^\circ$ or with range below a self-occlusion radius
 (default 0.3\,m) are discarded at ingest.
 
+\section{IMU calibration}
+\label{sec:imu-calib}
+At rest our L2 reads $\norm{\tilde{\vect{a}}}=10.13$--$10.16$\,m/s$^2$, 3.5\% above $g$,
+and the gyro reads about 0.028\,rad/s. The gyro value is an ordinary bias, estimated
+at the static start and tracked by the bias knots. The accelerometer error is too
+large to leave to the bias random walk: from a single resting pose a scale error and
+a bias along gravity look identical, but they differ as soon as the rig tilts.
+
+\paragraph{Per-unit calibration.} Once per IMU, a calibration recording holds the rig
+still for about 10\,s in each of six orientations (each axis up and down) plus a few
+oblique ones. With $\bar{\vect{a}}_j$ the mean reading of pose $j$, solve
+\begin{equation}
+  \min_{\mat{S}_a,\,\vect{b}_{a0}}\ \sum_j
+  \Big(\norm{\mat{S}_a^{-1}(\bar{\vect{a}}_j-\vect{b}_{a0})}-g\Big)^2
+  \label{eq:acc-calib}
+\end{equation}
+for a diagonal scale $\mat{S}_a$ and a bias $\vect{b}_{a0}$ (6 unknowns; Gauss--Newton
+from $\mat{S}_a=\mat{I}$, $\vect{b}_{a0}=\vect{0}$). The result is stored in the rig
+configuration with the unit's serial number. The residual RMS must be below
+0.02\,m/s$^2$; a larger value calls for a full (non-diagonal) $\mat{S}_a$.
+
+\paragraph{Application.} Ingest writes calibrated readings,
+$\tilde{\vect{a}}\leftarrow\mat{S}_a^{-1}(\tilde{\vect{a}}_\text{raw}-\vect{b}_{a0})$,
+so every later model uses \cref{eq:acc-model} unchanged and $\vect{b}_a$ only absorbs
+the small residual and its drift. Without a calibration file, ingest sets
+$\mat{S}_a=\mat{I}$ and the static start initialises $\vect{b}_a$ as described in
+\cref{sec:static-start}, with a warning.
+\assume{A diagonal accelerometer scale plus bias suffices; gyro scale error is
+negligible (below 0.5\%) and is not calibrated in v1.}
+
 \section{Capture health check}
 \label{sec:health}
 The recorder reports, once per second: point rate, IMU rate, maximum gap in each
@@ -271,10 +302,29 @@ window $k$ comes from the gyroscope alone, evaluated at the window midpoints:
 with $\hat{\vect{b}}_g$ from the static start (\cref{sec:static-start}). Gyro drift over
 tens of seconds is irrelevant at this resolution. Rotation is used, not translation:
 translation along a corridor leaves wall points unmoved in $\Lf$, rotation does not.
-A world point at $\vect{c}_v$ moves by at least
-$d_{v,kl}=\norm{(\Rf{\Lf}{\B}\mat{R}_{kl}\Rf{\B}{\Lf}-\mat{I})\,\vect{c}_v}$
-between the windows (translation adds further motion except in contrived cases).
-The pair $(k,l)$ is \emph{informative} for $v$ when $d_{v,kl}\ge 3s_b$.
+Let $\mat{Q}_{kl}=\Rf{\Lf}{\B}\mat{R}_{kl}\Rf{\B}{\Lf}$ be the rotation in $\Lf$.
+Displacing a point is not enough: a large plane, such as a floor or ceiling, that
+rotates about its own normal (yaw for a floor) maps onto itself, so its voxels stay
+hit although every point on it has moved. What counts is motion \emph{along the
+surface normal}. For each voxel and window, fit a normal $\vect{n}_{v,k}$ by PCA to the
+returns in $v$ and its neighbours. If the fit is planar (smallest eigenvalue below
+$0.1$ times the middle one), the world surface through $\vect{c}_v$ moves off the voxel
+by
+\begin{equation}
+  d_{v,kl}=\big|\vect{n}_{v,k}^\top(\mat{Q}_{kl}-\mat{I})\,\vect{c}_v\big| ;
+  \label{eq:body-normal-motion}
+\end{equation}
+otherwise $d_{v,kl}=\norm{(\mat{Q}_{kl}-\mat{I})\,\vect{c}_v}$. Translation is ignored,
+for the same reason: it slides planes and corridor walls along themselves. The pair
+$(k,l)$ is \emph{informative} for $v$ when $d_{v,kl}\ge 3s_b$. A floor is therefore
+judged only on pairs with enough pitch or roll between them, and a sensor-fixed
+surface stays hit in those pairs while the floor does not.
+
+The search radius $r_b$ is also kept below the usual floor and ceiling distance, so
+that most large planes never enter the test; the operator's body is within about
+1\,m of the sensor. Planes inside $r_b$ that see too little pitch and roll stay
+unmasked (too few informative pairs) and are left to the second pass of
+\cref{sec:body-pass2}.
 
 \paragraph{Score.} Over a chunk of length $T_c$, with $\mathcal{P}_v$ the informative
 pairs for $v$,
@@ -297,7 +347,7 @@ fixed rig mask $\mathcal{M}_0$ (a box or cylinder set once per rig in the config
 Chunks overlap by half; a chunk with too little rotation (most voxels below
 $P_{\min}$) inherits the previous chunk's mask. Because $\mathcal{M}_c$ changes per
 chunk, a hand or pole moved between chunks is followed.
-\assume{Body-mask defaults: $s_b=5$\,cm, $r_b=2$\,m, $\tau=1$\,s, $n_{\min}=3$,
+\assume{Body-mask defaults: $s_b=5$\,cm, $r_b=1$\,m, $\tau=1$\,s, $n_{\min}=3$,
 $T_c=30$\,s, $P_{\min}=20$, $s_{\min}=0.7$, $f_{\max}=0.1$.}
 
 \paragraph{Use of the mask.} Returns falling in $\mathcal{M}_c$ are dropped and
@@ -318,10 +368,15 @@ covered by a second, translation-based pass once a trajectory exists
   \item metadata: $t_0$, $\Tf{\B}{\Lf}$, stamp source, clock map $(a,b)$ and its
         residual statistics, detected rates;
   \item body mask: per chunk, the masked voxel set of \cref{sec:body-mask}, and a
-        per-point \emph{sensor-fixed} flag.
+        per-point \emph{sensor-fixed} flag;
+  \item \texttt{clouds}: per-cloud statistics (stamp, point count, backward steps
+        and their sizes).
 \end{itemize}
 Stored as Parquet or NPZ so later stages never touch the bag.\\[2pt]
 \textbf{Parameters:} topic names; min range (0.3\,m); max range (30\,m);
+accelerometer calibration file; packet-boundary inference and the backward-jump
+limit that marks a clock reset (both chosen by the implementer and documented in
+\texttt{configs/ingest.yaml});
 max incidence (applied later, needs normals).\\[2pt]
 \textbf{Tests:} clock map recovers a synthetic scale of 0.5 and offset to
 $10^{-6}$ relative under one-sided random delays; IMU and cloud fits agree;
