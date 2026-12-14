@@ -69,6 +69,34 @@ def test_file_roundtrip(tmp_path: Path) -> None:
     np.testing.assert_allclose(back.bias, cal.bias)
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("acc_scale", [1.0, 0.0, 1.0]),
+        ("acc_scale", [1.0, -1.0, 1.0]),
+        ("acc_scale", [1.0, float("nan"), 1.0]),
+        ("acc_bias_m_s2", [0.0, float("inf"), 0.0]),
+        ("residual_rms_m_s2", float("nan")),
+        ("residual_rms_m_s2", -0.01),
+        ("n_poses", 5),
+        ("gravity_m_s2", 0.0),
+    ],
+)
+def test_invalid_calibration_file_rejected(tmp_path: Path, field: str, value: object) -> None:
+    """Zero/negative scales, non-finite values or too few poses are rejected on load."""
+    from twinlidar import _libs
+
+    cal = fit_acc_calibration(_readings(_pose_dirs()), G, serial="L2-TEST")
+    good = tmp_path / "cal.yaml"
+    save_calibration(good, cal)
+    data = _libs.yaml_safe().load(good.read_text())
+    data[field] = value
+    bad = tmp_path / "bad.yaml"
+    _libs.yaml_safe().dump(data, bad)
+    with pytest.raises(CalibrationError, match=field):
+        load_calibration(bad)
+
+
 def _calibration_stream(
     seed: int, still_s: float = 6.0, move_s: float = 2.0
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:

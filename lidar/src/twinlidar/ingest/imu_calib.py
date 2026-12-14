@@ -174,7 +174,7 @@ def load_calibration(path: Path) -> AccCalibration:
     """Read a calibration file written by :func:`save_calibration`."""
     data = _libs.yaml_safe().load(path.read_text())
     try:
-        return AccCalibration(
+        cal = AccCalibration(
             serial=str(data["serial"]),
             scale=np.asarray(data["acc_scale"], dtype=np.float64).reshape(3),
             bias=np.asarray(data["acc_bias_m_s2"], dtype=np.float64).reshape(3),
@@ -184,3 +184,23 @@ def load_calibration(path: Path) -> AccCalibration:
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise CalibrationError(f"{path}: malformed calibration file ({exc})") from exc
+    problems = _invalid_fields(cal)
+    if problems:
+        raise CalibrationError(f"{path}: invalid calibration ({'; '.join(problems)})")
+    return cal
+
+
+def _invalid_fields(cal: AccCalibration) -> list[str]:
+    """Values that cannot come from eq:acc-calib: non-finite, non-positive, too few poses."""
+    problems: list[str] = []
+    if not np.all(np.isfinite(cal.scale)) or np.any(cal.scale <= 0.0):
+        problems.append(f"acc_scale must be finite and positive, got {cal.scale.tolist()}")
+    if not np.all(np.isfinite(cal.bias)):
+        problems.append(f"acc_bias_m_s2 must be finite, got {cal.bias.tolist()}")
+    if not (np.isfinite(cal.residual_rms_m_s2) and cal.residual_rms_m_s2 >= 0.0):
+        problems.append(f"residual_rms_m_s2 must be finite and >= 0, got {cal.residual_rms_m_s2}")
+    if cal.n_poses < 6:
+        problems.append(f"n_poses must be >= 6 (six unknowns), got {cal.n_poses}")
+    if not (np.isfinite(cal.gravity_m_s2) and cal.gravity_m_s2 > 0.0):
+        problems.append(f"gravity_m_s2 must be finite and positive, got {cal.gravity_m_s2}")
+    return problems
