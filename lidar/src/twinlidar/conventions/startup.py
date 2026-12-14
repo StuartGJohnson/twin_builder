@@ -22,7 +22,8 @@ def check_python_environment(expected: str = EXPECTED_ENV_NAME) -> None:
     """Assert Python comes from the conda env ``expected`` and ROS is not loaded.
 
     Raises:
-        EnvironmentError_: wrong interpreter, or ``rclpy`` already imported.
+        EnvironmentError_: wrong interpreter, ``rclpy`` already imported, or a
+            ROS-sourced shell (``AMENT_PREFIX_PATH`` set).
     """
     prefix = Path(sys.prefix)
     if prefix.name != expected:
@@ -35,10 +36,10 @@ def check_python_environment(expected: str = EXPECTED_ENV_NAME) -> None:
             "rclpy is imported: ROS and the processing code never share a process."
         )
     if os.environ.get("AMENT_PREFIX_PATH"):
-        # Not fatal by itself, but a ROS-sourced shell is against the rules.
-        print(
-            "warning: AMENT_PREFIX_PATH is set; this shell appears to have ROS sourced.",
-            file=sys.stderr,
+        # Processing shells never source ROS (repository CLAUDE.md).
+        raise EnvironmentError_(
+            "AMENT_PREFIX_PATH is set: this shell has ROS sourced. Use a shell that "
+            "only runs `conda activate twin`."
         )
 
 
