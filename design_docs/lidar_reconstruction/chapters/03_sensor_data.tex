@@ -161,8 +161,15 @@ IMU fit to $10^{-4}$, which also answers the open question of \cref{sec:point-ti
 on whether both streams share the hardware clock. The residuals $r_k-a\,h_k-b$ give
 the transport-delay distribution; a positive trend over the session means the scale
 drifts, in which case the fit is made piecewise over 60\,s windows joined
-continuously. Session gaps or clock resets (a jump in $h_k$) start a new piece.
-A message is assigned to a piece when its implied delay $r_k-a\,h_k-b$ lies in
+continuously. Session gaps or clock resets (a jump in $h_k$) start a new piece, but
+only a \emph{persistent} jump does: the new stamps must continue consistently (on one
+line, within 1\,ms) for at least 0.2\,s of hardware time. A shorter excursion is a
+stamp glitch; its messages are dropped and counted, and the piece continues across
+it, so scattered glitches never cut good data into short, poorly fitted pieces.
+A piece qualifies for a message only if the message's hardware stamp lies within the
+piece's fitted hardware span widened by 0.1\,s (which still covers a cloud stamped
+just before a reset), so no piece is applied beyond its own data. A message is
+assigned to a qualifying piece when its implied delay $r_k-a\,h_k-b$ lies in
 $[-10\,\text{ms},\,1\,\text{s}]$; where two pieces qualify, their mapped times must agree
 within 1\,ms, otherwise the message is ambiguous. Messages that fit no piece, or are
 ambiguous, are dropped and counted rather than stopping ingest; the recording is
