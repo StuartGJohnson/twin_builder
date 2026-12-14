@@ -72,8 +72,15 @@ increase, but at packet boundaries they can step backwards: in the test bag, 120
 next to a packet boundary. Each packet's \texttt{time\_increment} apparently overshoots
 the start of the next packet slightly. Ingest therefore
 \begin{itemize}
-  \item tolerates backward steps up to 0.5\,ms (hardware scale) at packet boundaries
-        and fails on any larger step, or on any backward step inside a packet;
+  \item tolerates backward steps up to 0.5\,ms (hardware scale) at packet boundaries;
+  \item requires every step inside a packet to be a whole multiple ($\ge1$) of the
+        packet's time increment, within 5\% of the increment (multiples of 2 or
+        more mean dropped returns);
+  \item treats any other step (a larger backward step at a boundary, or a zero,
+        backward or irregular step inside a packet) as an ordering error: the
+        affected packet's returns are dropped and counted rather than stopping ingest,
+        and the recording is flagged in the health report if more than 0.1\% of
+        returns are dropped this way;
   \item sorts returns by time (stable sort) before storage, so that later stages
         can assume non-decreasing times;
   \item records the count and largest size of backward steps per cloud in the
@@ -467,8 +474,8 @@ limit that marks a clock reset (both chosen by the implementer and documented in
 max incidence (applied later, needs normals).\\[2pt]
 \textbf{Tests:} clock map recovers a synthetic scale of 0.5 and offset to
 $10^{-6}$ relative under one-sided random delays; IMU and cloud fits agree;
-stored times non-decreasing; boundary backward steps above 0.5\,ms, or any inside a
-packet, are reported as errors; IMU rate stable to $\pm$5\%; stationary
+stored times non-decreasing; packets with boundary backward steps above 0.5\,ms,
+or with zero, backward or irregular in-packet steps, are dropped and counted; IMU rate stable to $\pm$5\%; stationary
 segment gives $\norm{\tilde{\vect{a}}}\approx g$ (resolves the unit question);
 re-projecting a synthetic cloud through \cref{eq:point-time} recovers the generator's times;
 the sensor-fixed rejection test of \cref{sec:eval-body}.
