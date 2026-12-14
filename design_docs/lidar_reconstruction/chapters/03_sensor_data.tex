@@ -294,8 +294,13 @@ densely within one window. For each window and voxel record
   \item a hit, $h_{v,k}=1$, if at least $n_{\min}$ returns fall in $v$ \emph{or one of
         its 26 neighbours} (this makes the test tolerant to sway up to about $s_b$);
   \item a pass-through, $f_{v,k}=1$, if at least $n_{\min}$ rays along the direction of
-        $\vect{c}_v$ return beyond $\norm{\vect{c}_v}+s_b$, so $v$ was seen empty.
+        $\vect{c}_v$ return beyond $\norm{\vect{c}_v}+s_b$, \emph{and} $h_{v,k}=0$: the whole
+        neighbourhood of $v$, not just $v$, was seen empty.
 \end{itemize}
+Hit and free are judged at the same scale. If free were judged on $v$ alone, the
+silhouette and thin parts of a swaying object would count as both hit (through a
+neighbour) and seen empty (through $v$) in the same window; in the synthetic tests
+that left the median $F_v$ of unmasked operator voxels at 1.0.
 
 \paragraph{Rotation between windows.} The relative rotation of window $l$ with respect to
 window $k$ comes from the gyroscope alone, evaluated at the window midpoints:
@@ -372,7 +377,18 @@ is masked when
   |\mathcal{P}_v|\ge P_{\min},\qquad S_v\ge s_{\min},\qquad F_v\le f_{\max}.
   \label{eq:body-test}
 \end{equation}
-The chunk mask $\mathcal{M}_c$ is the masked set dilated by one voxel, joined with a
+\paragraph{Boundary guard.} A sensor-fixed object lies entirely inside the ball
+$\norm{\vect{x}_\Lf}\le r_b$; a world surface that is cut by the ball's edge continues
+outside it. A candidate voxel within $2s_b$ of the edge is therefore vetoed if, in at
+least half of the windows in which it is hit, its local surface or line fit is
+supported outside the ball: at least $n_{\min}$ returns in the shell
+$r_b<\norm{\vect{x}_\Lf}\le r_b+0.3$\,m that lie within $s_b$ of the fitted plane (or
+line) and within 0.3\,m of $\vect{c}_v$. The veto also removes the voxel's
+connected candidate neighbours whose fits are coplanar (normals within $10^\circ$,
+offsets within $s_b$), so that a floor patch is rejected as a whole.
+
+The chunk mask $\mathcal{M}_c$ is the masked set dilated by one voxel \emph{within the
+ball} (dilation never adds voxels with $\norm{\vect{c}_v}>r_b$), joined with a
 fixed rig mask $\mathcal{M}_0$ (a box or cylinder set once per rig in the config).
 The rig mask is the dependable way to remove the pole and mount, whatever their
 shape; the automatic test adds whatever the rig mask misses.
