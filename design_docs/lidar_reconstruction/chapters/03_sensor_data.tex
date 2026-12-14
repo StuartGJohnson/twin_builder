@@ -15,7 +15,7 @@ Property & Value & Consequence \\
 \midrule
 Effective point rate & 64\,000 pts/s & 1\,300--3\,200 returns per 20--50\,ms \\
 Horizontal / mirror rate & 5.55\,Hz / 216\,Hz & one sweep takes 180\,ms, so per-point time is essential \\
-Field of view & $360^\circ\times96^\circ$ & about a hemisphere: mounting decides what is seen \\
+Field of view & $360^\circ\times96^\circ$ & measured elevation in $\Lf$: $-0.8^\circ$ to $+89.4^\circ$ (a hemisphere about $+z_\Lf$); mounting decides what is seen \\
 Range & 30\,m at 90\%, 15\,m at 10\% & indoor and near outdoor \\
 Range accuracy & $\le$2.0\,cm (resolution 4.5\,mm) & floor on achievable surface thickness \\
 \bottomrule
@@ -375,8 +375,19 @@ is masked when
 The chunk mask $\mathcal{M}_c$ is the masked set dilated by one voxel, joined with a
 fixed rig mask $\mathcal{M}_0$ (a box or cylinder set once per rig in the config).
 The rig mask is the dependable way to remove the pole and mount, whatever their
-shape; the automatic test adds whatever the rig mask misses. Carrying the sensor
-more than $r_b$ above the floor keeps the floor out of the test altogether and is
+shape; the automatic test adds whatever the rig mask misses.
+
+\paragraph{What the test can see.} Only returns in the field of view matter: with the
+dome up, everything below the sensor's $xy$ plane (a handle or pole below the sensor,
+the floor nearby, most of the operator's body) is never observed, and there is nothing
+to mask. What the test must catch is what sits above that plane: the operator's head
+and shoulders when the sensor is held low with the dome up, a raised arm, or a second
+sensor on a mast above the lidar. Rotation can only reveal an object if it moves it
+by $3s_b$: an object at distance $\rho$ from the rotation axis needs a rotation of
+about $3s_b/\rho$. With handheld pitch and roll of about $\pm0.3$\,rad, objects closer
+than about 0.5\,m to the yaw axis (for example a camera mast right above the dome) are
+undetectable by rotation and \emph{must} be in the rig mask $\mathcal{M}_0$. Carrying
+the sensor more than $r_b$ above the floor keeps the floor out of the test and is
 recommended, but not required.
 Chunks overlap by half; a chunk with too little rotation (most voxels below
 $P_{\min}$) inherits the previous chunk's mask. Because $\mathcal{M}_c$ changes per

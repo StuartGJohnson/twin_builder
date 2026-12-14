@@ -25,6 +25,17 @@ real packet.
 \open{Obtain one real point packet (calibration fields and angle steps) to set the
 synthetic scan pattern; otherwise fit the pattern to a real bag's direction histogram.}
 
+\paragraph{Field of view and mounting.} Rays are generated only inside the L2's field
+of view, elevation $-0.8^\circ$ to $+89.4^\circ$ in $\Lf$ as measured on the reference
+bag, never over the full sphere. The generator places $\Lf$ on the rig through a
+mounting transform read from the rig configuration, so the same scene can be rendered
+for each real way of carrying the sensor. Two standard mounts are provided:
+\begin{itemize}
+  \item \emph{dome up}: $+z_\Lf$ vertical, sensor held at 1.0--1.4\,m;
+  \item \emph{tilted}: $+z_\Lf$ pointing forward and $45^\circ$ down, sensor held in
+        front of the operator at 1.0--1.6\,m (the recommended handheld mount).
+\end{itemize}
+
 \section{Trajectories}
 The ground-truth trajectory is itself a cubic B-spline (\cref{ch:trajectory}) with
 knots every 0.05\,s, generated as band-limited random motion (below 3\,Hz) plus a
@@ -55,10 +66,13 @@ spline, angular velocity and acceleration are exact.
         and $2$--$10^\circ$;
   \item a moving object (a box crossing the room);
   \item a degenerate stretch (corridor) and a fast-rotation stretch;
-  \item an operator: meshes attached to $\Lf$ (torso cylinder, radius 0.2\,m and
-        height 0.6\,m, about 0.5\,m behind and below the sensor; a head sphere; a pole
-        from the sensor to a hand; a small box for a second sensor 0.15\,m from the
-        lidar). The operator meshes sway relative to $\Lf$ with band-limited motion
+  \item an operator: meshes attached to the rig, not to $\Lf$ directly, so that
+        what is visible follows from the mount: a torso cylinder (radius 0.2\,m, height
+        0.6\,m) and a head sphere, placed for a sensor held at chest height (dome up:
+        the head and shoulders rise above the sensor's $xy$ plane); a raised arm; a
+        handle below the sensor; and a mast with a small camera box 0.3\,m above the
+        lidar, offset 0.6\,m sideways (a second sensor far enough from the yaw axis to
+        be detectable). The meshes sway relative to the rig with band-limited motion
         below 1\,Hz, amplitude 5\,cm and $5^\circ$. Used by \cref{sec:eval-body},
         together with a straight-corridor stretch with little rotation, which is the
         hardest case for false positives.
