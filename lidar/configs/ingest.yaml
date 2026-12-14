@@ -41,6 +41,7 @@ ordering:               # sec:point-time, paragraph Ordering
   max_backward_s: 5.0e-4      # hardware scale
   packet_size: 300            # returns per packet
   boundary_slot_tolerance: 40 # [I][M] boundary within this many slots of whole packets; -35..+14 seen
+  drop_max_fraction: 1.0e-3   # flag ordering_drops when more returns than this are dropped
   step_tolerance: 0.05        # [I] fraction of the in-packet increment
 
 health:                 # sec:health

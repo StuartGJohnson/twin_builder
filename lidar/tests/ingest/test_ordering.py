@@ -99,3 +99,36 @@ def test_boundary_hidden_run_with_missing_returns_passes() -> None:
     res = _check(t[keep])
     assert res.errors == ()
     assert res.n_backward == 1
+
+
+def test_irregular_step_inside_packet_drops_that_packet_only() -> None:
+    """sec:point-time: an in-packet step that is not a whole multiple drops its packet."""
+    t = np.arange(6 * 300, dtype=np.float64) * INC
+    for b in range(1, 6):
+        t[300 * b :] += 0.5 * INC  # visible (irregular) boundaries after 299, 599, ...
+    t[750:] += 0.5 * INC  # 1.5 increments after return 749: inside packet 2
+    res = _check(t)
+    assert any("irregular step" in e for e in res.errors)
+    expected = np.ones(t.shape[0], dtype=bool)
+    expected[600:900] = False
+    np.testing.assert_array_equal(res.keep, expected)
+
+
+def test_large_boundary_step_drops_both_packets() -> None:
+    """A backward step over 0.5 ms at a boundary drops the packets on both sides."""
+    t = np.arange(6 * 300, dtype=np.float64) * INC
+    for b in range(1, 6):
+        t[300 * b :] += 0.5 * INC
+    t[900:] -= 6e-4  # boundary after return 899 steps back 0.6 ms
+    res = _check(t)
+    assert any("exceeds" in e for e in res.errors)
+    expected = np.ones(t.shape[0], dtype=bool)
+    expected[600:1200] = False
+    np.testing.assert_array_equal(res.keep, expected)
+
+
+def test_clean_cloud_keeps_every_return() -> None:
+    t = packet_times(np.random.default_rng(5), 18, INC)
+    res = _check(t.astype(np.float32))
+    assert res.errors == ()
+    assert res.keep.all()

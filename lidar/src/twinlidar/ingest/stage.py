@@ -41,7 +41,7 @@ from twinlidar.ingest.imu_calib import (
     load_calibration,
     rest_pose_means,
 )
-from twinlidar.ingest.ordering import CloudOrdering, OrderingError, check_cloud_ordering
+from twinlidar.ingest.ordering import CloudOrdering, check_cloud_ordering
 from twinlidar.ingest.static_start import StaticStart, detect_static_start
 from twinlidar.provenance import write_provenance, write_yaml
 
@@ -73,6 +73,9 @@ class IngestedBag:
     cloud_stamp_ns: Int64[np.ndarray, " C"]
     cloud_n: Int64[np.ndarray, " C"]
     ordering: tuple[CloudOrdering, ...]
+    points_total: int  # returns in the bag's assigned clouds, before any dropping
+    points_dropped_ordering: int  # returns of packets with ordering errors
+    ordering_errors: tuple[str, ...]  # "cloud c: ..." for every error
 
 
 @dataclass(frozen=True)
@@ -94,8 +97,7 @@ class IngestResult:
 def ingest_raw_bag(raw: RawBag, cfg: IngestConfig) -> IngestedBag:
     """Map one bag's times to the host clock and check point ordering.
 
-    Raises:
-        OrderingError: a cloud violates the ordering rules of sec:point-time.
+    Packets with ordering errors (sec:point-time, Ordering) are dropped and counted.
     """
     ck = cfg.clock
     if ck.fit_messages != "imu":
@@ -144,9 +146,12 @@ def ingest_raw_bag(raw: RawBag, cfg: IngestConfig) -> IngestedBag:
         )
         ordering.append(o)
         errors.extend(f"cloud {c}: {e}" for e in o.errors)
-    if errors:
-        shown = "\n  ".join(errors[:20])
-        raise OrderingError(f"{raw.path}: {len(errors)} ordering violations:\n  {shown}")
+    # Returns of packets with ordering errors are dropped and counted (sec:point-time).
+    pt_keep = (
+        np.concatenate([o.keep for o in ordering])
+        if ordering
+        else np.zeros(clouds.time_s.shape[0], dtype=bool)
+    )
 
     # eq:point-time with the clock map: t_i = map(h_c) + round(1e9 * a * dt_i).
     counts = np.diff(offs)
@@ -155,6 +160,10 @@ def ingest_raw_bag(raw: RawBag, cfg: IngestConfig) -> IngestedBag:
     per_a = np.repeat(slopes, counts)
     pt_t = per_t + np.rint(per_a * clouds.time_s.astype(np.float64) * 1e9).astype(np.int64)
     intensity = np.clip(np.rint(clouds.intensity), 0, 255).astype(np.uint8)
+    kept_per_cloud = (
+        np.add.reduceat(pt_keep.astype(np.int64), offs[:-1]) if counts.shape[0] else counts
+    )
+    kept_per_cloud = np.where(counts > 0, kept_per_cloud, 0)
     return IngestedBag(
         path=raw.path,
         files=raw.files,
@@ -168,14 +177,17 @@ def ingest_raw_bag(raw: RawBag, cfg: IngestConfig) -> IngestedBag:
         imu_t_ns=imu_t,
         gyro=imu.gyro,
         acc=imu.acc,
-        pt_t_ns=pt_t,
-        xyz=clouds.xyz,
-        intensity=intensity,
-        ring=clouds.ring,
+        pt_t_ns=pt_t[pt_keep],
+        xyz=clouds.xyz[pt_keep],
+        intensity=intensity[pt_keep],
+        ring=clouds.ring[pt_keep],
         cloud_t_ns=cloud_t,
         cloud_stamp_ns=clouds.stamp_ns,
-        cloud_n=counts.astype(np.int64),
+        cloud_n=kept_per_cloud.astype(np.int64),
         ordering=tuple(ordering),
+        points_total=int(pt_keep.shape[0]),
+        points_dropped_ordering=int(np.count_nonzero(~pt_keep)),
+        ordering_errors=tuple(errors),
     )
 
 
@@ -360,6 +372,12 @@ def run_ingest(session_dir: Path, bag_dirs: list[Path], cfg: IngestConfig) -> In
     max_frac = cfg.clock.unassigned_max_fraction
     if imu_drop > max_frac * imu_total or cloud_drop > max_frac * cloud_total:
         flags.append("clock_unassigned_messages")
+    # sec:point-time: flag when more than drop_max_fraction of returns fall in
+    # packets dropped for ordering errors.
+    ord_drop = sum(b.points_dropped_ordering for b in bags)
+    ord_total = sum(b.points_total for b in bags)
+    if ord_drop > cfg.ordering.drop_max_fraction * ord_total:
+        flags.append("ordering_drops")
     if not static.found:
         flags.append("no_static_start")
     if cal is None:
@@ -456,6 +474,8 @@ def run_ingest(session_dir: Path, bag_dirs: list[Path], cfg: IngestConfig) -> In
             "clouds_with_backward_steps": int(np.count_nonzero(n_back)),
             "backward_steps": int(n_back.sum()),
             "max_backward_s": float(max_back.max()) if max_back.shape[0] else 0.0,
+            "errors": sum(len(b.ordering_errors) for b in bags),
+            "first_errors": [f"{b.path.name}: {e}" for b in bags for e in b.ordering_errors][:20],
         },
         "static_start": {
             "found": static.found,
@@ -486,6 +506,7 @@ def run_ingest(session_dir: Path, bag_dirs: list[Path], cfg: IngestConfig) -> In
         "counts": {
             "points": int(pt_t.shape[0]),
             "points_dropped_range": dropped,
+            "points_dropped_ordering": ord_drop,
             "points_sensor_fixed": int(np.count_nonzero(sensor_fixed)),
             "imu": int(imu_t.shape[0]),
         },

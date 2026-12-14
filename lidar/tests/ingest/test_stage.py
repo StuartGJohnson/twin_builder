@@ -10,7 +10,6 @@ import pytest
 
 from twinlidar.ingest import load_ingest_config, run_ingest
 from twinlidar.ingest.bag import BagFormatError, read_bag
-from twinlidar.ingest.ordering import OrderingError
 
 from ..helpers import read_column, read_yaml
 from .synth import SynthStreams, make_streams, write_bag
@@ -76,7 +75,8 @@ def test_meta_clock_and_rates(ingested: tuple[Path, SynthStreams]) -> None:
     assert (session / "ingest" / "body_mask.npz").exists()
 
 
-def test_large_backward_step_fails_ingest(tmp_path: Path) -> None:
+def test_large_backward_step_drops_packets_and_flags(tmp_path: Path) -> None:
+    """sec:point-time: an ordering error drops the affected packets, counted and flagged."""
     s = make_streams(seed=12, duration_s=3.0)
     t = s.time_s.astype(np.float64)
     a = int(s.offsets[3])
@@ -84,8 +84,16 @@ def test_large_backward_step_fails_ingest(tmp_path: Path) -> None:
     s = replace(s, time_s=t.astype(np.float32))
     bag = tmp_path / "bad"
     write_bag(bag, s)
-    with pytest.raises(OrderingError):
-        run_ingest(tmp_path / "session", [bag], load_ingest_config())
+    session = tmp_path / "session"
+    run_ingest(session, [bag], load_ingest_config())  # completes
+    meta = read_yaml(session / "ingest" / "meta.yaml")
+    n_drop = meta["counts"]["points_dropped_ordering"]
+    assert 250 <= n_drop <= 1200  # one or two packets of cloud 3, nothing else
+    assert meta["ordering"]["errors"] >= 1
+    assert "cloud 3" in meta["ordering"]["first_errors"][0]
+    assert "ordering_drops" in meta["health_flags"]  # > 0.1 % of ~190k returns
+    stored = meta["counts"]["points"] + meta["counts"]["points_dropped_range"]
+    assert stored + n_drop == s.time_s.shape[0]
 
 
 def test_disabled_mask_removes_stale_artifact(tmp_path: Path) -> None:

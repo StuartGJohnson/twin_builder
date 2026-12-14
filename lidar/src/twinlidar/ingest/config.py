@@ -48,6 +48,7 @@ class OrderingConfig:
     max_backward_s: float
     packet_size: int
     boundary_slot_tolerance: int
+    drop_max_fraction: float
     step_tolerance: float
 
 
