@@ -384,8 +384,13 @@ least half of the windows in which it is hit, its local surface or line fit is
 supported outside the ball: at least $n_{\min}$ returns in the shell
 $r_b<\norm{\vect{x}_\Lf}\le r_b+0.3$\,m that lie within $s_b$ of the fitted plane (or
 line) and within 0.3\,m of $\vect{c}_v$. The veto also removes the voxel's
-connected candidate neighbours whose fits are coplanar (normals within $10^\circ$,
-offsets within $s_b$), so that a floor patch is rejected as a whole.
+connected candidate neighbours whose fits are coplanar, so that a floor patch is
+rejected as a whole. Coplanarity is judged within one window and only between fits of
+the same kind: two surfaces whose normals are within $10^\circ$ and whose centres lie
+within $s_b$ of each other's plane, or two lines whose directions are within $10^\circ$
+and whose centres lie within $s_b$ of each other's line. It must hold in at least half
+of the windows in which both voxels have fits. A voxel without a fit cannot be vetoed
+directly but can be removed by the spreading.
 
 The chunk mask $\mathcal{M}_c$ is the masked set dilated by one voxel \emph{within the
 ball} (dilation never adds voxels with $\norm{\vect{c}_v}>r_b$), joined with a
