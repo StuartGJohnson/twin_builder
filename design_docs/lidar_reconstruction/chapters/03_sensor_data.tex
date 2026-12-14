@@ -162,6 +162,13 @@ on whether both streams share the hardware clock. The residuals $r_k-a\,h_k-b$ g
 the transport-delay distribution; a positive trend over the session means the scale
 drifts, in which case the fit is made piecewise over 60\,s windows joined
 continuously. Session gaps or clock resets (a jump in $h_k$) start a new piece.
+A message is assigned to a piece when its implied delay $r_k-a\,h_k-b$ lies in
+$[-10\,\text{ms},\,1\,\text{s}]$; where two pieces qualify, their mapped times must agree
+within 1\,ms, otherwise the message is ambiguous. Messages that fit no piece, or are
+ambiguous, are dropped and counted rather than stopping ingest; the recording is
+flagged in the health report if more than 0.1\% of either stream is dropped. The
+cloud-scale check (cloud fit against IMU fit) runs once per piece and the worst piece
+is reported.
 After mapping, the offset $\delta_{\Lf\B}$ of \cref{sec:clock-model} absorbs only the
 small constant latency between the streams.
 On our unit the fit gives $a=1.983$, 0.6\% from the reported 1.995 (about 60\,ms
