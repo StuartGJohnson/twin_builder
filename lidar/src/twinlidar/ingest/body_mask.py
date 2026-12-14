@@ -422,34 +422,34 @@ def _joins_patch(
 ) -> bool:
     """Whether candidate u joins the vetoed patch of candidate i (boundary guard).
 
-    Judged per window in which both are hit and i has a fit:
-    * u has a fit of the same kind: axes within the angle and each centre within
-      s_b of the other's plane or line;
-    * u has no fit (fewer than n_min fit points): the centroid of u's returns lies
-      within s_b of i's plane or line (sec:body-mask: a voxel without a fit can be
-      removed by the spreading);
-    * u has a fit of the other kind: the window does not count.
-    u joins if this holds in at least half of the counted windows.
+    sec:body-mask: coplanarity is judged per window, only between fits of the
+    same kind (axes within the angle, each centre within s_b of the other's plane
+    or line), and must hold in at least half of the windows in which both voxels
+    have fits. A window where the fits differ in kind counts as a failure.
+
+    If u has no fit in any window where i has one, the spec gives no fit to
+    compare; u then joins when the centroid of its returns lies within s_b of i's
+    plane or line in at least half of the windows where both are hit and i has a
+    fit (sec:body-mask: a voxel without a fit can be removed by the spreading).
     """
     base = hit[:, i] & hit[:, u] & (kind[:, i] != FIT_NONE)
-    same_kind = base & (kind[:, u] == kind[:, i])
+    both_fit = base & (kind[:, u] != FIT_NONE)
+    n_both = int(np.count_nonzero(both_fit))
+    if n_both:
+        same = both_fit & (kind[:, u] == kind[:, i])
+        if not same.any():
+            return False
+        cosang = np.abs(np.sum(axis[same, i] * axis[same, u], axis=1))
+        off_u = _fit_distance(kind[same, i], axis[same, i], centre[same, i], centre[same, u])
+        off_i = _fit_distance(kind[same, u], axis[same, u], centre[same, u], centre[same, i])
+        n_ok = int(np.count_nonzero((cosang >= cos_max) & (off_u <= s_b) & (off_i <= s_b)))
+        return n_ok >= 0.5 * n_both
     no_fit = base & (kind[:, u] == FIT_NONE)
-    counted = same_kind | no_fit
-    n_counted = int(np.count_nonzero(counted))
-    if n_counted == 0:
+    n_no_fit = int(np.count_nonzero(no_fit))
+    if n_no_fit == 0:
         return False
-    off_u = _fit_distance(
-        kind[counted, i], axis[counted, i], centre[counted, i], centre[counted, u]
-    )
-    ok = off_u <= s_b
-    sk = same_kind[counted]
-    if sk.any():
-        cosang = np.abs(np.sum(axis[counted, i] * axis[counted, u], axis=1))
-        off_i = _fit_distance(
-            kind[counted, u], axis[counted, u], centre[counted, u], centre[counted, i]
-        )
-        ok &= np.where(sk, (cosang >= cos_max) & (off_i <= s_b), True)
-    return int(np.count_nonzero(ok)) >= 0.5 * n_counted
+    off = _fit_distance(kind[no_fit, i], axis[no_fit, i], centre[no_fit, i], centre[no_fit, u])
+    return int(np.count_nonzero(off <= s_b)) >= 0.5 * n_no_fit
 
 
 def _boundary_guard(

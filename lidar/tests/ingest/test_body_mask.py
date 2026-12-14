@@ -292,3 +292,27 @@ def test_rig_box_always_masked() -> None:
     mast = sc.label == S.AXIS_MAST
     assert mast.sum() > 100
     assert mask.point_flag[mast].all()
+
+
+def test_patch_join_counts_differing_fit_kinds_as_failures() -> None:
+    """sec:body-mask: coplanarity must hold in half the windows where both voxels have fits.
+
+    One coplanar surface/surface window and five surface/line windows: 1 of 6, no join.
+    """
+    from twinlidar.ingest.body_mask import (
+        FIT_LINE,
+        FIT_SURFACE,
+        _joins_patch,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    k = 6
+    hit = np.ones((k, 2), dtype=bool)
+    kind = np.full((k, 2), FIT_SURFACE, dtype=np.int8)
+    kind[1:, 1] = FIT_LINE
+    axis = np.tile([0.0, 0.0, 1.0], (k, 2, 1))
+    centre = np.zeros((k, 2, 3))
+    centre[:, 1] = [0.05, 0.0, 0.0]  # u's centre on i's plane z = 0
+    cos_max = float(np.cos(np.radians(10.0)))
+    assert not _joins_patch(0, 1, hit, kind, axis, centre, cos_max, 0.05)
+    kind[1:3, 1] = FIT_SURFACE  # now coplanar in 3 of 6 windows: joins
+    assert _joins_patch(0, 1, hit, kind, axis, centre, cos_max, 0.05)
