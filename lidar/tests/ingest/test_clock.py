@@ -7,12 +7,16 @@ import pytest
 
 from twinlidar import _libs
 from twinlidar.ingest.clock import (
+    ClockFitError,
     affine_piece,
     fit_affine_envelope,
     fit_clock_map,
 )
 
 from .synth import H0_NS, T0_NS, delays
+
+# Plausible transport delays for assigning messages to clock pieces.
+DELAYS = {"min_delay_ns": -10_000_000, "max_delay_ns": 10**9, "agree_ns": 1_000_000}
 
 
 def _stream(
@@ -89,6 +93,7 @@ def test_drifting_scale_is_refitted_piecewise() -> None:
         window_ns=60 * 10**9,
         probe_ns=10 * 10**9,
         drift_max_s=1e-3,
+        **DELAYS,
     )
     assert piecewise == [True]
     err = np.abs(cmap.apply(h, r) - true) * 1e-9
@@ -111,6 +116,7 @@ def test_clock_reset_starts_new_piece() -> None:
         window_ns=60 * 10**9,
         probe_ns=10 * 10**9,
         drift_max_s=1e-3,
+        **DELAYS,
     )
     assert len(cmap.pieces) == 2
     assert np.max(np.abs(cmap.apply(h, r) - true)) < 100_000  # 0.1 ms
@@ -129,6 +135,55 @@ def test_late_final_message_is_not_drift() -> None:
         window_ns=60 * 10**9,
         probe_ns=10 * 10**9,
         drift_max_s=1e-3,
+        **DELAYS,
     )
     assert stats[0].drift_s < 1e-3
     assert not piecewise[0]
+
+
+def _reset_streams() -> tuple[
+    np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray
+]:
+    """Two 10 s IMU epochs; the hardware clock restarts at H0 when the second begins."""
+    h1, r1, t1 = _stream(10, 2.0, 10.0, 250.0)
+    h2, r2, t2 = _stream(11, 2.0, 10.0, 250.0)
+    shift = 10 * 10**9 + 4_000_000
+    return h1, r1, t1, h2, r2 + shift, t2 + shift
+
+
+def _fit(h: np.ndarray, r: np.ndarray):
+    return fit_clock_map(
+        h,
+        r,
+        reset_jump_ns=5 * 10**9,
+        reorder_max_ns=10**9,
+        window_ns=60 * 10**9,
+        probe_ns=10 * 10**9,
+        drift_max_s=1e-3,
+        **DELAYS,
+    )
+
+
+def test_late_pre_reset_message_keeps_its_epoch() -> None:
+    """A message stamped before a reset but received after it maps with its own epoch."""
+    h1, r1, t1, h2, r2, _ = _reset_streams()
+    cmap, _, _ = _fit(np.r_[h1, h2], np.r_[r1, r2])
+    assert len(cmap.pieces) == 2
+    # The last pre-reset message, received 30 ms after the first post-reset one.
+    h_late = h1[-1:]
+    r_late = r2[:1] + 30_000_000
+    assert cmap.assign(h_late, r_late).tolist() == [0]
+    assert abs(int(cmap.apply(h_late, r_late)[0]) - int(t1[-1])) < 100_000  # 0.1 ms
+
+
+def test_single_message_piece_is_not_extrapolated() -> None:
+    """One corrupt hardware stamp fits no piece: it is reported, not mapped by a neighbour."""
+    h, r, _ = _stream(12, 2.0, 8.0, 250.0)
+    h = h.copy()
+    h[1000] += 3_000 * 10**9  # a 3000 s glitch forms a one-message piece
+    cmap, _, _ = _fit(h, r)
+    idx = cmap.assign(h, r)
+    assert idx[1000] == -1
+    assert np.all(np.delete(idx, 1000) >= 0)
+    with pytest.raises(ClockFitError):
+        cmap.apply(h, r)

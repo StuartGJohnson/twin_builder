@@ -34,6 +34,9 @@ class ClockConfig:
     envelope_drift_max_s: float
     reset_jump_s: float
     reorder_max_s: float
+    assign_min_delay_s: float
+    assign_max_delay_s: float
+    assign_agree_s: float
 
 
 @dataclass(frozen=True)

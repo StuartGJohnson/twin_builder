@@ -68,20 +68,64 @@ class ClockPiece:
 
 @dataclass(frozen=True)
 class ClockMap:
-    """The session's clock map: pieces separated by clock resets, chosen by receive time."""
+    """The session's clock map: pieces separated by clock resets.
+
+    A message belongs to a piece under which its transport delay (receive time
+    minus mapped time) is plausible, between ``min_delay_ns`` and ``max_delay_ns``.
+    Receive time alone cannot decide: a message stamped before a reset can
+    arrive after the first message stamped after it. Several plausible pieces
+    whose mapped times agree within ``agree_ns`` are one clock epoch split by a
+    glitch; the one with the smallest delay is used. Plausible pieces that
+    disagree are different epochs, and the message is ambiguous.
+    """
 
     pieces: tuple[ClockPiece, ...]
+    min_delay_ns: int
+    max_delay_ns: int
+    agree_ns: int
 
-    def piece_index(self, recv_ns: Int64[np.ndarray, " N"]) -> Int64[np.ndarray, " N"]:
-        """Index of the piece each message belongs to, from its receive time (ns)."""
-        starts = np.array([p.recv_start_ns for p in self.pieces], dtype=np.int64)
-        return np.clip(np.searchsorted(starts, recv_ns, side="right") - 1, 0, len(self.pieces) - 1)
+    def assign(
+        self, h: Int64[np.ndarray, " N"], recv_ns: Int64[np.ndarray, " N"]
+    ) -> Int64[np.ndarray, " N"]:
+        """Piece index of each message, or -1 when no piece is plausible or it is ambiguous.
+
+        Args:
+            h: hardware stamps (ns), shape (N,).
+            recv_ns: receive times (ns, host clock), shape (N,).
+        """
+        mapped = np.stack([p.apply(h) for p in self.pieces])  # (P, N)
+        delay = recv_ns[None, :] - mapped
+        ok = (delay >= self.min_delay_ns) & (delay <= self.max_delay_ns)
+        big = np.iinfo(np.int64).max
+        idx = np.argmin(np.where(ok, delay, big), axis=0).astype(np.int64)
+        hi = np.where(ok, mapped, np.iinfo(np.int64).min).max(axis=0)
+        lo = np.where(ok, mapped, big).min(axis=0)
+        none = ~ok.any(axis=0)
+        ambiguous = ~none & (hi - lo > self.agree_ns)
+        idx[none | ambiguous] = -1
+        return idx
+
+    def _assigned(
+        self, h: Int64[np.ndarray, " N"], recv_ns: Int64[np.ndarray, " N"]
+    ) -> Int64[np.ndarray, " N"]:
+        idx = self.assign(h, recv_ns)
+        bad = np.flatnonzero(idx < 0)
+        if bad.shape[0]:
+            raise ClockFitError(
+                f"{bad.shape[0]} messages fit no clock piece (or more than one), first at "
+                f"index {bad[0]}: drop them with assign() before mapping"
+            )
+        return idx
 
     def apply(
         self, h: Int64[np.ndarray, " N"], recv_ns: Int64[np.ndarray, " N"]
     ) -> Int64[np.ndarray, " N"]:
-        """Host times (ns) of messages with hardware stamps ``h`` and receive times ``recv_ns``."""
-        idx = self.piece_index(recv_ns)
+        """Host times (ns) of messages with hardware stamps ``h`` and receive times ``recv_ns``.
+
+        Raises:
+            ClockFitError: a message fits no piece, or more than one.
+        """
+        idx = self._assigned(h, recv_ns)
         out = np.empty_like(h)
         for i, piece in enumerate(self.pieces):
             sel = idx == i
@@ -92,7 +136,7 @@ class ClockMap:
         self, h: Int64[np.ndarray, " N"], recv_ns: Int64[np.ndarray, " N"]
     ) -> Float64[np.ndarray, " N"]:
         """Local scale a at each message, used to map per-point offsets (sec:hw-clock)."""
-        idx = self.piece_index(recv_ns)
+        idx = self._assigned(h, recv_ns)
         out = np.empty(h.shape, dtype=np.float64)
         for i, piece in enumerate(self.pieces):
             sel = idx == i
@@ -283,6 +327,9 @@ def fit_clock_map(
     window_ns: int,
     probe_ns: int,
     drift_max_s: float,
+    min_delay_ns: int,
+    max_delay_ns: int,
+    agree_ns: int,
 ) -> tuple[ClockMap, list[EnvelopeStats], list[bool]]:
     """Fit the session clock map from one message stream (sec:hw-clock).
 
@@ -290,9 +337,17 @@ def fit_clock_map(
     drift probe exceeds ``drift_max_s``, in which case it is refitted
     piecewise-linear over ``window_ns`` windows joined continuously.
 
+    A piece with a single message cannot be fitted and is left out: its message
+    then fits no piece and ``ClockMap.assign`` reports it, rather than another
+    epoch's map being extrapolated onto it.
+
     Args:
         h: hardware stamps (ns) in message order, shape (N,).
         r: receive times (ns), shape (N,).
+        min_delay_ns, max_delay_ns: plausible transport delays for assigning
+            messages to pieces (``ClockMap``).
+        agree_ns: plausible pieces mapping a message within this of each other
+            are one epoch (``ClockMap``).
 
     Returns:
         The map, per-piece residual statistics, and per-piece "refitted piecewise" flags.
@@ -322,4 +377,4 @@ def fit_clock_map(
         piecewise.append(refit)
     if not pieces:
         raise ClockFitError("no clock piece has two or more messages")
-    return ClockMap(tuple(pieces)), stats, piecewise
+    return ClockMap(tuple(pieces), min_delay_ns, max_delay_ns, agree_ns), stats, piecewise

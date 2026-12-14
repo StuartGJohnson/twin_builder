@@ -99,3 +99,20 @@ def test_disabled_mask_removes_stale_artifact(tmp_path: Path) -> None:
     run_ingest(session, [bag], off)
     assert not (session / "ingest" / "body_mask.npz").exists()
     assert not read_column(session / "ingest" / "points.parquet", "sensor_fixed").any()
+
+
+def test_corrupt_imu_stamp_is_dropped_and_flagged(tmp_path: Path) -> None:
+    """A message that fits no clock piece is dropped and counted, not mis-timed."""
+    s = make_streams(seed=14, duration_s=4.0)
+    stamps = s.imu_stamp_ns.copy()
+    stamps[500] += 3_000 * 10**9
+    bag = tmp_path / "bag"
+    write_bag(bag, replace(s, imu_stamp_ns=stamps))
+    session = tmp_path / "session"
+    run_ingest(session, [bag], load_ingest_config())
+    meta = read_yaml(session / "ingest" / "meta.yaml")
+    assert meta["clock_unassigned"] == {"imu": 1, "clouds": 0}
+    assert "clock_unassigned_messages" in meta["health_flags"]
+    t = read_column(session / "ingest" / "imu.parquet", "t_ns")
+    assert t.shape[0] == s.imu_stamp_ns.shape[0] - 1
+    assert np.all(np.diff(t) > 0)

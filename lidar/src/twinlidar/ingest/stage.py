@@ -13,7 +13,7 @@ Outputs, under ``<session>/ingest/`` (sec:artefacts):
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +23,7 @@ from jaxtyping import Bool, Float32, Float64, Int64, UInt8, UInt16
 from twinlidar import _libs
 from twinlidar.config import to_dict
 from twinlidar.conventions import se3_from_rt
-from twinlidar.ingest.bag import RawBag, read_bag
+from twinlidar.ingest.bag import RawBag, RawClouds, RawImu, read_bag
 from twinlidar.ingest.body_mask import BodyMask, compute_body_mask
 from twinlidar.ingest.clock import (
     ClockMap,
@@ -60,6 +60,8 @@ class IngestedBag:
     piecewise: tuple[bool, ...]
     cloud_scale_rel_diff: float
     cloud_stats: EnvelopeStats
+    imu_unassigned: int
+    clouds_unassigned: int
     imu_t_ns: Int64[np.ndarray, " M"]
     gyro: Float64[np.ndarray, "M 3"]
     acc: Float64[np.ndarray, "M 3"]
@@ -108,7 +110,15 @@ def ingest_raw_bag(raw: RawBag, cfg: IngestConfig) -> IngestedBag:
         window_ns=round(ck.window_s * 1e9),
         probe_ns=round(ck.envelope_probe_s * 1e9),
         drift_max_s=ck.envelope_drift_max_s,
+        min_delay_ns=round(ck.assign_min_delay_s * 1e9),
+        max_delay_ns=round(ck.assign_max_delay_s * 1e9),
+        agree_ns=round(ck.assign_agree_s * 1e9),
     )
+    # Messages that fit no clock piece (or more than one) cannot be timed: drop and count.
+    imu_keep = cmap.assign(imu.stamp_ns, imu.recv_ns) >= 0
+    cloud_keep = cmap.assign(clouds.stamp_ns, clouds.recv_ns) >= 0
+    imu = _keep_imu(imu, imu_keep)
+    clouds = _keep_clouds(clouds, cloud_keep)
     imu_t = cmap.apply(imu.stamp_ns, imu.recv_ns)
 
     # Cloud stream fitted separately: its scale must agree with the IMU's (sec:hw-clock, Checks).
@@ -153,6 +163,8 @@ def ingest_raw_bag(raw: RawBag, cfg: IngestConfig) -> IngestedBag:
         piecewise=tuple(piecewise),
         cloud_scale_rel_diff=rel,
         cloud_stats=cstats,
+        imu_unassigned=int(np.count_nonzero(~imu_keep)),
+        clouds_unassigned=int(np.count_nonzero(~cloud_keep)),
         imu_t_ns=imu_t,
         gyro=imu.gyro,
         acc=imu.acc,
@@ -164,6 +176,33 @@ def ingest_raw_bag(raw: RawBag, cfg: IngestConfig) -> IngestedBag:
         cloud_stamp_ns=clouds.stamp_ns,
         cloud_n=counts.astype(np.int64),
         ordering=tuple(ordering),
+    )
+
+
+def _keep_imu(imu: RawImu, keep: Bool[np.ndarray, " M"]) -> RawImu:
+    """The IMU messages selected by ``keep``."""
+    return replace(
+        imu,
+        stamp_ns=imu.stamp_ns[keep],
+        recv_ns=imu.recv_ns[keep],
+        gyro=imu.gyro[keep],
+        acc=imu.acc[keep],
+    )
+
+
+def _keep_clouds(clouds: RawClouds, keep: Bool[np.ndarray, " C"]) -> RawClouds:
+    """The clouds selected by ``keep``, with their points and rebuilt offsets."""
+    counts = np.diff(clouds.offsets)
+    pts = np.repeat(keep, counts)
+    return replace(
+        clouds,
+        stamp_ns=clouds.stamp_ns[keep],
+        recv_ns=clouds.recv_ns[keep],
+        offsets=np.r_[0, np.cumsum(counts[keep])].astype(np.int64),
+        xyz=clouds.xyz[pts],
+        intensity=clouds.intensity[pts],
+        ring=clouds.ring[pts],
+        time_s=clouds.time_s[pts],
     )
 
 
@@ -282,6 +321,9 @@ def run_ingest(session_dir: Path, bag_dirs: list[Path], cfg: IngestConfig) -> In
         flags.append("clock_piecewise")
     if sum(len(b.clock.pieces) for b in bags) > len(bags):
         flags.append("clock_reset")
+    n_unassigned = sum(b.imu_unassigned + b.clouds_unassigned for b in bags)
+    if n_unassigned:
+        flags.append("clock_unassigned_messages")
     if not static.found:
         flags.append("no_static_start")
     if cal is None:
@@ -401,6 +443,10 @@ def run_ingest(session_dir: Path, bag_dirs: list[Path], cfg: IngestConfig) -> In
             "residual_rms_m_s2": cal.residual_rms_m_s2,
             "n_poses": cal.n_poses,
         },
+        "clock_unassigned": {
+            "imu": sum(b.imu_unassigned for b in bags),
+            "clouds": sum(b.clouds_unassigned for b in bags),
+        },
         "counts": {
             "points": int(pt_t.shape[0]),
             "points_dropped_range": dropped,
@@ -451,15 +497,19 @@ def run_imu_calibration(bag_dir: Path, cfg: IngestConfig, serial: str) -> AccCal
         window_ns=round(ck.window_s * 1e9),
         probe_ns=round(ck.envelope_probe_s * 1e9),
         drift_max_s=ck.envelope_drift_max_s,
+        min_delay_ns=round(ck.assign_min_delay_s * 1e9),
+        max_delay_ns=round(ck.assign_max_delay_s * 1e9),
+        agree_ns=round(ck.assign_agree_s * 1e9),
     )
-    t = cmap.apply(raw.imu.stamp_ns, raw.imu.recv_ns)
+    imu = _keep_imu(raw.imu, cmap.assign(raw.imu.stamp_ns, raw.imu.recv_ns) >= 0)
+    t = cmap.apply(imu.stamp_ns, imu.recv_ns)
     order = np.argsort(t, kind="stable")
     ss = cfg.static_start
     ic = cfg.imu_calibration
     means = rest_pose_means(
         t[order],
-        raw.imu.gyro[order],
-        raw.imu.acc[order],
+        imu.gyro[order],
+        imu.acc[order],
         window_s=ss.window_s,
         n_subwindows=ss.n_subwindows,
         eps_gyro_rad_s=ss.eps_gyro_rad_s,

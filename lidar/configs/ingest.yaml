@@ -22,6 +22,13 @@ clock:                  # sec:hw-clock
   envelope_drift_max_s: 1.0e-3  # [I] largest min-residual in any probe window
   reset_jump_s: 5.0           # [I] forward hardware-stamp jump that starts a new piece
   reorder_max_s: 1.0          # [I] backward stamp step beyond this is a reset, not reordering
+  # [I] A message belongs to the clock piece under which its transport delay
+  # (receive - mapped time) lies in this range; messages fitting no piece, or
+  # several that disagree by more than assign_agree_s, are dropped and counted
+  # (clock_unassigned_messages). Plausible pieces that agree are one epoch.
+  assign_min_delay_s: -0.01
+  assign_max_delay_s: 1.0
+  assign_agree_s: 1.0e-3
 
 ordering:               # sec:point-time, paragraph Ordering
   max_backward_s: 5.0e-4      # hardware scale
