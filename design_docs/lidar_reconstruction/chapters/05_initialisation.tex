@@ -30,7 +30,9 @@ static where
   \big|\norm{\bar{\vect{a}}}-g\big|<0.05\,g .
   \label{eq:static-test}
 \end{equation}
-The last condition is only a sanity check on units and calibration. Over that interval:
+The last condition is only a sanity check on units and calibration. Vibration above
+about 10\,Hz averages out within a 0.1\,s sub-window and passes as rest; that is
+harmless here, since $\vect{b}_g$ and $\mat{R}_0$ only need the mean readings. Over that interval:
 \begin{itemize}
   \item gyro bias $\vect{b}_g=\bar{\vect{\omega}}$;
   \item accelerometer bias $\vect{b}_a=\bar{\vect{a}}-g\,\bar{\vect{a}}/\norm{\bar{\vect{a}}}$
@@ -43,10 +45,12 @@ The last condition is only a sanity check on units and calibration. Over that in
 \end{itemize}
 \assume{Every recording starts with the rig held still for at least 0.5\,s. If not,
 the first second is treated as quasi-static and a warning is raised. The
-thresholds $\epsilon_\omega$, $\epsilon_a$ are three times the values of the two
-statistics of \cref{eq:static-test} measured on a resting bag of the same unit; with
-the per-sample noise above and a 200--250\,Hz IMU this is roughly 0.02\,rad/s and
-0.2\,m/s$^2$.}
+thresholds $\epsilon_\omega$, $\epsilon_a$ are three times the mean values of the two
+statistics of \cref{eq:static-test} measured on a resting bag of the same unit. On our
+L2 (reference test bag) the statistics are 0.0123\,rad/s and 0.0201\,m/s$^2$
+(maxima 0.019 and 0.042), giving $\epsilon_\omega=0.037$\,rad/s and
+$\epsilon_a=0.06$\,m/s$^2$. The accelerometer averages out much faster than white
+noise would, which suggests filtering inside the IMU.}
 
 The initial map is built from the static interval's returns, placed with
 $\mat{R}_0$ and $\vect{p}_0$.

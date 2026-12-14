@@ -310,36 +310,43 @@ Let $\mat{Q}_{kl}=\Rf{\Lf}{\B}\mat{R}_{kl}\Rf{\B}{\Lf}$ be the rotation in $\Lf$
 Displacing a point is not enough: a large plane, such as a floor or ceiling, that
 rotates about its own normal (yaw for a floor) maps onto itself, so its voxels stay
 hit although every point on it has moved. What counts is motion \emph{along the
-surface normal}. For each voxel and window, fit a normal $\vect{n}_{v,k}$ by PCA to the
-returns in $v$ and its neighbours. If the fit is planar (smallest eigenvalue below
-$0.1$ times the middle one), the world surface through $\vect{c}_v$ moves off the voxel
-by
-\begin{equation}
-  d_{v,kl}=\big|\vect{n}_{v,k}^\top(\mat{Q}_{kl}-\mat{I})\,\vect{c}_v\big| ;
-  \label{eq:body-normal-motion}
-\end{equation}
-otherwise $d_{v,kl}=\norm{(\mat{Q}_{kl}-\mat{I})\,\vect{c}_v}$. If $v$ is not hit in
-window $k$, the normal from window $l$ is used; if it is hit in neither, the full
-displacement is used.
+surface normal}.
 
-\paragraph{Normal uncertainty.} Under yaw, a floor voxel slides 0.5--0.9\,m within the
-floor, and a normal that is off by about 0.2\,rad leaks enough of that sliding into
-\cref{eq:body-normal-motion} to pass the threshold. (Synthetic test, sensor 0.75\,m
-above the floor: 1.6\% of world returns masked against the 0.2\% limit, all floor.)
-The normal-direction motion is therefore discounted by the in-plane motion times the
-normal's angular uncertainty $\sigma_{n}$:
-\begin{equation}
-  d^{\,\text{safe}}_{v,kl}= d_{v,kl}
-   -\sigma_{n,v}\,\norm{(\mat{I}-\vect{n}\vect{n}^\top)(\mat{Q}_{kl}-\mat{I})\,\vect{c}_v},
-  \qquad
-  \sigma_{n,v}=\max\!\Big(\sqrt{\lambda_0/\lambda_1},\ \sigma_{n,\min}\Big),
-  \label{eq:body-normal-safe}
-\end{equation}
-with $\lambda_0\le\lambda_1$ the two smallest PCA eigenvalues of the normal fit. The
-pair is informative when $d^{\,\text{safe}}_{v,kl}\ge 3s_b$. Translation is ignored,
-for the same reason: it slides planes and corridor walls along themselves. The pair
-$(k,l)$ is \emph{informative} for $v$ when the discounted motion of \cref{eq:body-normal-safe} reaches
-$3s_b$. A floor is therefore
+\paragraph{Local structure.} For each voxel and window, fit the local structure by PCA
+of the returns in $v$ and its neighbours, with eigenvalues
+$\lambda_0\le\lambda_1\le\lambda_2$ and eigenvectors $\vect{e}_0,\vect{e}_1,\vect{e}_2$.
+There is no planarity gate: every fit is used, and its uncertainty decides how much
+it can be trusted. With $\vect{\Delta}=(\mat{Q}_{kl}-\mat{I})\,\vect{c}_v$ the displacement
+of the voxel centre under the rotation,
+the discounted motion is
+\begin{align}
+  \text{surface-like } (\lambda_1\ge0.1\,\lambda_2):&\quad
+  d^{\,\text{safe}}_{v,kl}=\big|\vect{n}^\top\vect{\Delta}\big|
+    -\sigma_n\norm{(\mat{I}-\vect{n}\vect{n}^\top)\vect{\Delta}},
+  \label{eq:body-normal-safe}\\
+  \text{line-like } (\lambda_1<0.1\,\lambda_2):&\quad
+  d^{\,\text{safe}}_{v,kl}=\norm{(\mat{I}-\vect{e}\vect{e}^\top)\vect{\Delta}}
+    -\sigma_e\big|\vect{e}^\top\vect{\Delta}\big|,
+  \label{eq:body-line-safe}
+\end{align}
+with normal $\vect{n}=\vect{e}_0$ and uncertainty
+$\sigma_n=\max\big(\sqrt{\lambda_0/\lambda_1},\sigma_{n,\min}\big)$ for surfaces, and line
+direction $\vect{e}=\vect{e}_2$ and uncertainty
+$\sigma_e=\max\big(\sqrt{\lambda_1/\lambda_2},\sigma_{n,\min}\big)$ for lines such as a
+pole. With fewer than 5 returns there is no fit and
+$d^{\,\text{safe}}_{v,kl}=\norm{\vect{\Delta}}$.
+The subtracted terms discount motion \emph{along} the structure (a floor sliding within
+itself under yaw, a pole sliding along its axis) by how uncertain the structure's
+orientation is. Without them, a floor normal off by about 0.2\,rad leaks enough of a
+0.5--0.9\,m in-plane slide into the normal distance to look informative. (Synthetic
+room, sensor 0.75\,m above the floor: 1.6\% of world returns masked against a 0.2\%
+limit, all floor; with the rule above and no planarity gate, 0.106\%, with the operator
+still fully masked.) If $v$ is not hit in window $k$, the fit from window $l$ is used.
+
+Translation is ignored, for the same reason: it slides planes and corridor walls
+along themselves. The pair $(k,l)$ is \emph{informative} for $v$ when $v$ is hit in at
+least one of the two windows and $d^{\,\text{safe}}_{v,kl}\ge 3s_b$. A pair in which $v$ is hit in
+neither window carries no evidence and does not count towards $P_{\min}$. A floor is therefore
 judged only on pairs with enough pitch or roll between them, and a sensor-fixed
 surface stays hit in those pairs while the floor does not.
 
@@ -367,6 +374,10 @@ is masked when
 \end{equation}
 The chunk mask $\mathcal{M}_c$ is the masked set dilated by one voxel, joined with a
 fixed rig mask $\mathcal{M}_0$ (a box or cylinder set once per rig in the config).
+The rig mask is the dependable way to remove the pole and mount, whatever their
+shape; the automatic test adds whatever the rig mask misses. Carrying the sensor
+more than $r_b$ above the floor keeps the floor out of the test altogether and is
+recommended, but not required.
 Chunks overlap by half; a chunk with too little rotation (most voxels below
 $P_{\min}$) inherits the previous chunk's mask. Because $\mathcal{M}_c$ changes per
 chunk, a hand or pole moved between chunks is followed.
