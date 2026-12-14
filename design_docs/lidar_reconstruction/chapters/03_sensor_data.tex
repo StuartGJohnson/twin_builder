@@ -236,8 +236,9 @@ Returns with $\gamma_i>80^\circ$ or with range below a self-occlusion radius
 \section{IMU calibration}
 \label{sec:imu-calib}
 At rest our L2 reads $\norm{\tilde{\vect{a}}}=10.13$--$10.16$\,m/s$^2$, 3.5\% above $g$,
-and the gyro reads about 0.028\,rad/s. The gyro value is an ordinary bias, estimated
-at the static start and tracked by the bias knots. The accelerometer error is too
+and the gyro has a bias of about 0.006\,rad/s with a per-sample noise of about
+0.03\,rad/s. The gyro bias is ordinary: it is estimated at the static start and
+tracked by the bias knots. The accelerometer error is too
 large to leave to the bias random walk: from a single resting pose a scale error and
 a bias along gravity look identical, but they differ as soon as the rig tilts.
 
@@ -250,7 +251,10 @@ oblique ones. With $\bar{\vect{a}}_j$ the mean reading of pose $j$, solve
   \label{eq:acc-calib}
 \end{equation}
 for a diagonal scale $\mat{S}_a$ and a bias $\vect{b}_{a0}$ (6 unknowns; Gauss--Newton
-from $\mat{S}_a=\mat{I}$, $\vect{b}_{a0}=\vect{0}$). The result is stored in the rig
+from $\mat{S}_a=\mat{I}$, $\vect{b}_{a0}=\vect{0}$). Rest poses are found with the
+static test of \cref{eq:static-test}, with the closeness-to-$g$ check widened to 20\%,
+since the scale is what is being calibrated; fewer than six poses, or poses that
+cannot separate scale from bias, are rejected. The result is stored in the rig
 configuration with the unit's serial number. The residual RMS must be below
 0.02\,m/s$^2$; a larger value calls for a full (non-diagonal) $\mat{S}_a$.
 
@@ -314,9 +318,28 @@ by
   d_{v,kl}=\big|\vect{n}_{v,k}^\top(\mat{Q}_{kl}-\mat{I})\,\vect{c}_v\big| ;
   \label{eq:body-normal-motion}
 \end{equation}
-otherwise $d_{v,kl}=\norm{(\mat{Q}_{kl}-\mat{I})\,\vect{c}_v}$. Translation is ignored,
+otherwise $d_{v,kl}=\norm{(\mat{Q}_{kl}-\mat{I})\,\vect{c}_v}$. If $v$ is not hit in
+window $k$, the normal from window $l$ is used; if it is hit in neither, the full
+displacement is used.
+
+\paragraph{Normal uncertainty.} Under yaw, a floor voxel slides 0.5--0.9\,m within the
+floor, and a normal that is off by about 0.2\,rad leaks enough of that sliding into
+\cref{eq:body-normal-motion} to pass the threshold. (Synthetic test, sensor 0.75\,m
+above the floor: 1.6\% of world returns masked against the 0.2\% limit, all floor.)
+The normal-direction motion is therefore discounted by the in-plane motion times the
+normal's angular uncertainty $\sigma_{n}$:
+\begin{equation}
+  d^{\,\text{safe}}_{v,kl}= d_{v,kl}
+   -\sigma_{n,v}\,\norm{(\mat{I}-\vect{n}\vect{n}^\top)(\mat{Q}_{kl}-\mat{I})\,\vect{c}_v},
+  \qquad
+  \sigma_{n,v}=\max\!\Big(\sqrt{\lambda_0/\lambda_1},\ \sigma_{n,\min}\Big),
+  \label{eq:body-normal-safe}
+\end{equation}
+with $\lambda_0\le\lambda_1$ the two smallest PCA eigenvalues of the normal fit. The
+pair is informative when $d^{\,\text{safe}}_{v,kl}\ge 3s_b$. Translation is ignored,
 for the same reason: it slides planes and corridor walls along themselves. The pair
-$(k,l)$ is \emph{informative} for $v$ when $d_{v,kl}\ge 3s_b$. A floor is therefore
+$(k,l)$ is \emph{informative} for $v$ when the discounted motion of \cref{eq:body-normal-safe} reaches
+$3s_b$. A floor is therefore
 judged only on pairs with enough pitch or roll between them, and a sensor-fixed
 surface stays hit in those pairs while the floor does not.
 
@@ -348,7 +371,7 @@ Chunks overlap by half; a chunk with too little rotation (most voxels below
 $P_{\min}$) inherits the previous chunk's mask. Because $\mathcal{M}_c$ changes per
 chunk, a hand or pole moved between chunks is followed.
 \assume{Body-mask defaults: $s_b=5$\,cm, $r_b=1$\,m, $\tau=1$\,s, $n_{\min}=3$,
-$T_c=30$\,s, $P_{\min}=20$, $s_{\min}=0.7$, $f_{\max}=0.1$.}
+$T_c=30$\,s, $P_{\min}=20$, $s_{\min}=0.7$, $f_{\max}=0.1$, $\sigma_{n,\min}=0.05$\,rad.}
 
 \paragraph{Use of the mask.} Returns falling in $\mathcal{M}_c$ are dropped and
 labelled \emph{sensor-fixed}. Rays that end in the mask give no free-space evidence
