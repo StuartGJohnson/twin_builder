@@ -16,7 +16,14 @@ from twinlidar.ingest.clock import (
 from .synth import H0_NS, T0_NS, delays
 
 # Plausible transport delays for assigning messages to clock pieces.
-DELAYS = {"min_delay_ns": -10_000_000, "max_delay_ns": 10**9, "agree_ns": 1_000_000}
+DELAYS = {
+    "min_delay_ns": -10_000_000,
+    "max_delay_ns": 10**9,
+    "agree_ns": 1_000_000,
+    "span_margin_ns": 100_000_000,
+    "min_piece_hw_ns": 200_000_000,
+    "line_tol_ns": 1_000_000,
+}
 
 
 def _stream(
@@ -187,3 +194,56 @@ def test_single_message_piece_is_not_extrapolated() -> None:
     assert np.all(np.delete(idx, 1000) >= 0)
     with pytest.raises(ClockFitError):
         cmap.apply(h, r)
+
+
+def test_scattered_glitches_do_not_cut_the_piece() -> None:
+    """Five glitches 37 messages apart: one piece, exactly the five glitches unassigned.
+
+    Before the persistence rule they cut the data into 0.07 s pieces whose
+    extrapolated maps disagreed by up to 6 ms, and 827 of 1000 messages were dropped.
+    """
+    h, r, true = _stream(13, 2.0, 4.0, 250.0)
+    h = h.copy()
+    bad = np.arange(500, 500 + 37 * 5, 37)
+    h[bad] += 3_000 * 10**9 * np.arange(1, 6)
+    cmap, _, _ = _fit(h, r)
+    assert len(cmap.pieces) == 1
+    idx = cmap.assign(h, r)
+    assert np.flatnonzero(idx < 0).tolist() == bad.tolist()
+    keep = np.ones(int(h.shape[0]), dtype=bool)
+    keep[bad] = False
+    good = np.flatnonzero(keep)
+    assert np.max(np.abs(cmap.apply(h[good], r[good]) - true[good])) < 100_000  # 0.1 ms
+
+
+def test_consistent_short_excursion_is_a_glitch() -> None:
+    """Five stamps shifted alike (16 ms of hardware time) are a glitch, not a piece."""
+    h, r, _ = _stream(14, 2.0, 4.0, 250.0)
+    h = h.copy()
+    h[500:505] += 3_000 * 10**9
+    cmap, _, _ = _fit(h, r)
+    assert len(cmap.pieces) == 1
+    assert np.flatnonzero(cmap.assign(h, r) < 0).tolist() == [500, 501, 502, 503, 504]
+
+
+@pytest.mark.parametrize(("tail_s", "n_pieces"), [(0.3, 1), (0.6, 2)])
+def test_reset_must_persist_0p2_s_hardware(tail_s: float, n_pieces: int) -> None:
+    """A reset whose new stamps last 0.15 s of hardware time is a glitch; 0.3 s is a piece."""
+    h1, r1, _ = _stream(15, 2.0, 4.0, 250.0)
+    h2, r2, _ = _stream(16, 2.0, tail_s, 250.0)  # tail_s host = tail_s / 2 hardware
+    shift = 4 * 10**9 + 4_000_000
+    cmap, _, _ = _fit(np.r_[h1, h2], np.r_[r1, r2 + shift])
+    assert len(cmap.pieces) == n_pieces
+    unassigned = int(np.count_nonzero(cmap.assign(np.r_[h1, h2], np.r_[r1, r2 + shift]) < 0))
+    assert unassigned == (h2.shape[0] if n_pieces == 1 else 0)
+
+
+def test_piece_not_applied_beyond_its_span() -> None:
+    """A message 0.5 s of hardware time past the piece's data fits no piece; 0.05 s does."""
+    h, r, _ = _stream(17, 2.0, 4.0, 250.0)
+    cmap, _, _ = _fit(h, r)
+    (piece,) = cmap.pieces
+    for past_s, expected in ((0.05, 0), (0.5, -1)):
+        h_new = np.array([int(h.max()) + round(past_s * 1e9)], dtype=np.int64)
+        r_new = piece.apply(h_new) + 500_000  # a plausible 0.5 ms delay
+        assert cmap.assign(h_new, r_new).tolist() == [expected]

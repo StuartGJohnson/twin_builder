@@ -113,6 +113,9 @@ def ingest_raw_bag(raw: RawBag, cfg: IngestConfig) -> IngestedBag:
         min_delay_ns=round(ck.assign_min_delay_s * 1e9),
         max_delay_ns=round(ck.assign_max_delay_s * 1e9),
         agree_ns=round(ck.assign_agree_s * 1e9),
+        span_margin_ns=round(ck.assign_span_margin_s * 1e9),
+        min_piece_hw_ns=round(ck.piece_min_hw_s * 1e9),
+        line_tol_ns=round(ck.piece_line_tol_s * 1e9),
     )
     # Messages that fit no clock piece (or more than one) cannot be timed: drop and count.
     imu_keep = cmap.assign(imu.stamp_ns, imu.recv_ns) >= 0
@@ -524,6 +527,9 @@ def run_imu_calibration(bag_dir: Path, cfg: IngestConfig, serial: str) -> AccCal
         min_delay_ns=round(ck.assign_min_delay_s * 1e9),
         max_delay_ns=round(ck.assign_max_delay_s * 1e9),
         agree_ns=round(ck.assign_agree_s * 1e9),
+        span_margin_ns=round(ck.assign_span_margin_s * 1e9),
+        min_piece_hw_ns=round(ck.piece_min_hw_s * 1e9),
+        line_tol_ns=round(ck.piece_line_tol_s * 1e9),
     )
     imu = _keep_imu(raw.imu, cmap.assign(raw.imu.stamp_ns, raw.imu.recv_ns) >= 0)
     t = cmap.apply(imu.stamp_ns, imu.recv_ns)

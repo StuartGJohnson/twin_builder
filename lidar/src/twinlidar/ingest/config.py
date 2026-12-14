@@ -37,6 +37,9 @@ class ClockConfig:
     assign_min_delay_s: float
     assign_max_delay_s: float
     assign_agree_s: float
+    assign_span_margin_s: float
+    piece_min_hw_s: float
+    piece_line_tol_s: float
     unassigned_max_fraction: float
 
 

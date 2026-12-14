@@ -73,16 +73,19 @@ class ClockMap:
     A message belongs to a piece under which its transport delay (receive time
     minus mapped time) is plausible, between ``min_delay_ns`` and ``max_delay_ns``.
     Receive time alone cannot decide: a message stamped before a reset can
-    arrive after the first message stamped after it. Several plausible pieces
-    whose mapped times agree within ``agree_ns`` are one clock epoch split by a
-    glitch; the one with the smallest delay is used. Plausible pieces that
-    disagree are different epochs, and the message is ambiguous.
+    arrive after the first message stamped after it. A piece qualifies only for
+    stamps within its fitted hardware span widened by ``span_margin_ns``, so no
+    piece is applied beyond its own data. Several plausible pieces whose mapped
+    times agree within ``agree_ns`` are one clock epoch; the one with the
+    smallest delay is used. Plausible pieces that disagree are different
+    epochs, and the message is ambiguous (sec:hw-clock).
     """
 
     pieces: tuple[ClockPiece, ...]
     min_delay_ns: int
     max_delay_ns: int
     agree_ns: int
+    span_margin_ns: int
 
     def assign(
         self, h: Int64[np.ndarray, " N"], recv_ns: Int64[np.ndarray, " N"]
@@ -95,7 +98,12 @@ class ClockMap:
         """
         mapped = np.stack([p.apply(h) for p in self.pieces])  # (P, N)
         delay = recv_ns[None, :] - mapped
-        ok = (delay >= self.min_delay_ns) & (delay <= self.max_delay_ns)
+        lo_hw = np.array([p.knots_hw_ns[0] for p in self.pieces], dtype=np.int64)[:, None]
+        hi_hw = np.array([p.knots_hw_ns[-1] for p in self.pieces], dtype=np.int64)[:, None]
+        in_span = (h[None, :] >= lo_hw - self.span_margin_ns) & (
+            h[None, :] <= hi_hw + self.span_margin_ns
+        )
+        ok = in_span & (delay >= self.min_delay_ns) & (delay <= self.max_delay_ns)
         big = np.iinfo(np.int64).max
         idx = np.argmin(np.where(ok, delay, big), axis=0).astype(np.int64)
         hi = np.where(ok, mapped, np.iinfo(np.int64).min).max(axis=0)
@@ -173,6 +181,36 @@ def split_pieces(
     cuts = np.flatnonzero((dh > reset_jump_ns) | (dh < -reorder_max_ns)) + 1
     bounds = [0, *cuts.tolist(), int(h.shape[0])]
     return [(bounds[i], bounds[i + 1]) for i in range(len(bounds) - 1)]
+
+
+def is_persistent(
+    h: Int64[np.ndarray, " N"],
+    r: Int64[np.ndarray, " N"],
+    min_piece_hw_ns: int,
+    line_tol_ns: int,
+) -> bool:
+    """Whether a run of messages between stamp jumps is a clock piece, not a glitch.
+
+    sec:hw-clock: the stamps must continue consistently, on one line within
+    ``line_tol_ns``, for at least ``min_piece_hw_ns`` of hardware time. The run
+    must span that long, and its first ``min_piece_hw_ns`` must lie on one line:
+    the median residual above their own affine envelope (eq:clock-lp) is at most
+    ``line_tol_ns``. Only the first stretch is tested, since a long run may
+    drift off one line legitimately (then it is fitted piecewise); the median,
+    since transport delays scatter single messages above the line.
+
+    Args:
+        h: hardware stamps (ns) of the run, shape (N,).
+        r: receive times (ns, host clock), shape (N,).
+    """
+    if h.shape[0] < 2 or int(h.max()) - int(h.min()) < min_piece_hw_ns:
+        return False
+    head = np.flatnonzero((h >= h[0]) & (h - h[0] <= min_piece_hw_ns))
+    hh, rh = h[head], r[head]
+    if hh.shape[0] < 2 or int(hh.max()) == int(hh.min()):
+        return False
+    piece = affine_piece(hh, rh)
+    return float(np.median(rh - piece.apply(hh))) <= line_tol_ns
 
 
 def fit_affine_envelope(
@@ -330,6 +368,9 @@ def fit_clock_map(
     min_delay_ns: int,
     max_delay_ns: int,
     agree_ns: int,
+    span_margin_ns: int,
+    min_piece_hw_ns: int,
+    line_tol_ns: int,
 ) -> tuple[ClockMap, list[EnvelopeStats], list[bool]]:
     """Fit the session clock map from one message stream (sec:hw-clock).
 
@@ -337,9 +378,11 @@ def fit_clock_map(
     drift probe exceeds ``drift_max_s``, in which case it is refitted
     piecewise-linear over ``window_ns`` windows joined continuously.
 
-    A piece with a single message cannot be fitted and is left out: its message
-    then fits no piece and ``ClockMap.assign`` reports it, rather than another
-    epoch's map being extrapolated onto it.
+    Only a persistent jump starts a piece (``is_persistent``). Shorter or
+    inconsistent excursions are stamp glitches: their messages are left out of
+    the fit, the remaining messages are split again so that a piece continues
+    across a glitch, and ``ClockMap.assign`` reports the glitch messages as
+    fitting no piece.
 
     Args:
         h: hardware stamps (ns) in message order, shape (N,).
@@ -348,6 +391,8 @@ def fit_clock_map(
             messages to pieces (``ClockMap``).
         agree_ns: plausible pieces mapping a message within this of each other
             are one epoch (``ClockMap``).
+        span_margin_ns: widening of each piece's hardware span for assignment.
+        min_piece_hw_ns, line_tol_ns: persistence test of a new piece.
 
     Returns:
         The map, per-piece residual statistics, and per-piece "refitted piecewise" flags.
@@ -355,6 +400,10 @@ def fit_clock_map(
     pieces: list[ClockPiece] = []
     stats: list[EnvelopeStats] = []
     piecewise: list[bool] = []
+    keep = np.zeros(h.shape[0], dtype=bool)
+    for start, stop in split_pieces(h, reset_jump_ns, reorder_max_ns):
+        keep[start:stop] = is_persistent(h[start:stop], r[start:stop], min_piece_hw_ns, line_tol_ns)
+    h, r = h[keep], r[keep]
     for start, stop in split_pieces(h, reset_jump_ns, reorder_max_ns):
         hs, rs = h[start:stop], r[start:stop]
         if hs.shape[0] < 2:
@@ -377,4 +426,5 @@ def fit_clock_map(
         piecewise.append(refit)
     if not pieces:
         raise ClockFitError("no clock piece has two or more messages")
-    return ClockMap(tuple(pieces), min_delay_ns, max_delay_ns, agree_ns), stats, piecewise
+    cmap = ClockMap(tuple(pieces), min_delay_ns, max_delay_ns, agree_ns, span_margin_ns)
+    return cmap, stats, piecewise

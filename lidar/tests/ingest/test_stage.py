@@ -147,3 +147,18 @@ def test_cloud_scale_checked_per_clock_piece(tmp_path: Path) -> None:
     true = s.point_true_ns[(r >= 0.3) & (r <= 30.0)]  # the default range filter
     err = np.abs(np.sort(t) - np.sort(true))
     assert err.max() < 200_000  # 0.2 ms: both epochs mapped
+
+
+def test_scattered_imu_glitches_dropped_exactly(tmp_path: Path) -> None:
+    """Scattered stamp glitches drop only themselves; the clock stays one piece (sec:hw-clock)."""
+    s = make_streams(seed=16, duration_s=4.0)
+    stamps = s.imu_stamp_ns.copy()
+    stamps[500 : 500 + 37 * 5 : 37] += 3_000 * 10**9 * np.arange(1, 6)
+    bag = tmp_path / "bag"
+    write_bag(bag, replace(s, imu_stamp_ns=stamps))
+    session = tmp_path / "session"
+    run_ingest(session, [bag], load_ingest_config())
+    meta = read_yaml(session / "ingest" / "meta.yaml")
+    assert len(meta["clock"][0]["pieces"]) == 1
+    assert meta["clock_unassigned"] == {"imu": 5, "clouds": 0}
+    assert "clock_unassigned_messages" in meta["health_flags"]  # 0.5 % > 0.1 %
