@@ -425,8 +425,8 @@ def _boundary_guard(
     plane or line and within ``guard_support_radius_m`` of c_v. Voxels without a fit
     in a window give no support in that window. The veto spreads through
     26-connected candidates whose fits in the same window are of the same kind,
-    with axes within ``guard_coplanar_deg`` and offsets within s_b, in at least
-    half of the windows where both have such fits.
+    with axes within ``guard_coplanar_deg`` and each centre within s_b of the
+    other's plane or line, in at least half of the windows where both have fits.
 
     Args:
         masked: candidate voxels passing eq:body-test, sorted.
@@ -497,8 +497,10 @@ def _boundary_guard(
             if not both.any():
                 continue
             cosang = np.abs(np.sum(axis[both, i] * axis[both, u], axis=1))
-            off = _fit_distance(kind[both, i], axis[both, i], centre[both, i], centre[both, u])
-            same = (cosang >= cos_max) & (off <= cfg.voxel_m)
+            # Each centre within s_b of the other's plane or line (symmetric).
+            off_u = _fit_distance(kind[both, i], axis[both, i], centre[both, i], centre[both, u])
+            off_i = _fit_distance(kind[both, u], axis[both, u], centre[both, u], centre[both, i])
+            same = (cosang >= cos_max) & (off_u <= cfg.voxel_m) & (off_i <= cfg.voxel_m)
             if np.count_nonzero(same) >= 0.5 * np.count_nonzero(both):
                 veto[u] = True
                 stack.append(u)
