@@ -66,10 +66,13 @@ def stream_health(
     span = float(t_ns[-1] - t_ns[0]) * 1e-9
     sec = (t_ns - t_ns[0]) // 1_000_000_000
     counts = np.bincount(sec)
-    full = counts[:-1] if counts.shape[0] > 1 else counts  # drop the partial last second
+    rate = (t_ns.shape[0] - 1) / span if span > 0 else 0.0
+    # Drop the partial last second. Shorter than a second there is no complete bin,
+    # and the partial count is not a rate in Hz: use the observed rate.
+    full = counts[:-1].astype(np.float64) if counts.shape[0] > 1 else np.array([rate])
     gap = float(np.diff(t_ns).max()) * 1e-9
     return StreamHealth(
-        rate_hz=(t_ns.shape[0] - 1) / span if span > 0 else 0.0,
+        rate_hz=rate,
         min_second_rate_hz=float(full.min()),
         max_second_rate_hz=float(full.max()),
         max_gap_s=gap,

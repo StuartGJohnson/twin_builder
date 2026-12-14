@@ -43,3 +43,12 @@ def test_start_skew_within_allowance_passes() -> None:
     h = stream_health(imu, hc.nominal_imu_rate_hz, hc, (T0, T0 + 20 * 10**9))
     assert h.gap_ok
     assert h.rate_ok
+
+
+def test_subsecond_stream_rate_from_its_duration() -> None:
+    """150 IMU samples 4 ms apart (0.6 s) run at 250 Hz, not "150 Hz"."""
+    hc = load_ingest_config().health
+    imu = _times(250.0, 0.0, 0.6)
+    h = stream_health(imu, hc.nominal_imu_rate_hz, hc)
+    assert abs(h.min_second_rate_hz - 250.0) < 1.0
+    assert h.rate_ok
