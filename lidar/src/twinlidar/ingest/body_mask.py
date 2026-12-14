@@ -410,6 +410,48 @@ def _fit_distance(
     return out
 
 
+def _joins_patch(
+    i: int,
+    u: int,
+    hit: Bool[np.ndarray, "K M"],
+    kind: Int8[np.ndarray, "K M"],
+    axis: Float64[np.ndarray, "K M 3"],
+    centre: Float64[np.ndarray, "K M 3"],
+    cos_max: float,
+    s_b: float,
+) -> bool:
+    """Whether candidate u joins the vetoed patch of candidate i (boundary guard).
+
+    Judged per window in which both are hit and i has a fit:
+    * u has a fit of the same kind: axes within the angle and each centre within
+      s_b of the other's plane or line;
+    * u has no fit (fewer than n_min fit points): the centroid of u's returns lies
+      within s_b of i's plane or line (sec:body-mask: a voxel without a fit can be
+      removed by the spreading);
+    * u has a fit of the other kind: the window does not count.
+    u joins if this holds in at least half of the counted windows.
+    """
+    base = hit[:, i] & hit[:, u] & (kind[:, i] != FIT_NONE)
+    same_kind = base & (kind[:, u] == kind[:, i])
+    no_fit = base & (kind[:, u] == FIT_NONE)
+    counted = same_kind | no_fit
+    n_counted = int(np.count_nonzero(counted))
+    if n_counted == 0:
+        return False
+    off_u = _fit_distance(
+        kind[counted, i], axis[counted, i], centre[counted, i], centre[counted, u]
+    )
+    ok = off_u <= s_b
+    sk = same_kind[counted]
+    if sk.any():
+        cosang = np.abs(np.sum(axis[counted, i] * axis[counted, u], axis=1))
+        off_i = _fit_distance(
+            kind[counted, u], axis[counted, u], centre[counted, u], centre[counted, i]
+        )
+        ok &= np.where(sk, (cosang >= cos_max) & (off_i <= s_b), True)
+    return int(np.count_nonzero(ok)) >= 0.5 * n_counted
+
+
 def _boundary_guard(
     masked: Int64[np.ndarray, " C"],
     hits: list[WindowHits],
@@ -424,9 +466,8 @@ def _boundary_guard(
     n_min shell returns (r_b < |x| <= r_b + shell) lie within s_b of its fitted
     plane or line and within ``guard_support_radius_m`` of c_v. Voxels without a fit
     in a window give no support in that window. The veto spreads through
-    26-connected candidates whose fits in the same window are of the same kind,
-    with axes within ``guard_coplanar_deg`` and each centre within s_b of the
-    other's plane or line, in at least half of the windows where both have fits.
+    26-connected candidates that are coplanar with it (see ``_joins_patch``);
+    candidates without a fit join when their returns lie on the patch's fit.
 
     Args:
         masked: candidate voxels passing eq:body-test, sorted.
@@ -493,15 +534,7 @@ def _boundary_guard(
             u = pos_of.get(int(np.ravel_multi_index(tuple(nb), (g, g, g))))
             if u is None or veto[u]:
                 continue
-            both = hit[:, i] & hit[:, u] & (kind[:, i] != FIT_NONE) & (kind[:, i] == kind[:, u])
-            if not both.any():
-                continue
-            cosang = np.abs(np.sum(axis[both, i] * axis[both, u], axis=1))
-            # Each centre within s_b of the other's plane or line (symmetric).
-            off_u = _fit_distance(kind[both, i], axis[both, i], centre[both, i], centre[both, u])
-            off_i = _fit_distance(kind[both, u], axis[both, u], centre[both, u], centre[both, i])
-            same = (cosang >= cos_max) & (off_u <= cfg.voxel_m) & (off_i <= cfg.voxel_m)
-            if np.count_nonzero(same) >= 0.5 * np.count_nonzero(both):
+            if _joins_patch(i, u, hit, kind, axis, centre, cos_max, cfg.voxel_m):
                 veto[u] = True
                 stack.append(u)
     return masked[~veto]

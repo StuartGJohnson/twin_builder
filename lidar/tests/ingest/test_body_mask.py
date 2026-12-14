@@ -240,6 +240,40 @@ def test_boundary_guard_vetoes_surface_continuing_outside() -> None:
     assert kept.tolist() == vox.tolist()
 
 
+def test_boundary_guard_spreads_to_voxels_without_fit() -> None:
+    """sec:body-mask: a voxel without a fit is removed by the spreading if it lies on the patch."""
+    from twinlidar.ingest.body_mask import (
+        FIT_NONE,
+        FIT_SURFACE,
+        VoxelGrid,
+        WindowHits,
+        _boundary_guard,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    cfg = load_ingest_config().body_mask
+    grid = VoxelGrid.make(cfg.voxel_m, cfg.radius_m)
+    # Edge voxel with a floor fit (z = -0.9); a no-fit neighbour on the floor (its
+    # 3-4 returns at z = -0.9); a no-fit neighbour 10 cm above the floor plane.
+    pts = np.array([[0.375, 0.025, -0.9], [0.325, 0.025, -0.9], [0.375, 0.075, -0.8]])
+    vox = grid.index(pts)
+    order = np.argsort(vox)
+    vox, pts = vox[order], pts[order]
+    n = int(vox.shape[0])
+    edge = int(np.flatnonzero(np.isclose(pts[:, 0], 0.375) & np.isclose(pts[:, 2], -0.9))[0])
+    kind = np.full(n, FIT_NONE, np.int8)
+    kind[edge] = FIT_SURFACE
+    centre = pts.copy()  # fit centroids: the returns' mean
+    wh = WindowHits(vox, kind, np.tile([0.0, 0.0, 1.0], (n, 1)), np.full(n, 0.05), centre)
+    rng = np.random.default_rng(1)
+    xy = rng.uniform(-1.0, 1.0, (4000, 2))
+    plane = np.c_[xy, np.full(4000, -0.9) + rng.normal(0, 0.005, 4000)]
+    r = np.linalg.norm(plane, axis=1)
+    shell = plane[(r > cfg.radius_m) & (r <= cfg.radius_m + cfg.guard_shell_m)]
+    kept = _boundary_guard(vox, [wh] * 6, [shell] * 6, grid, cfg)
+    above = grid.index(np.array([[0.375, 0.075, -0.8]]))
+    assert kept.tolist() == above.tolist()
+
+
 def test_no_rotation_inherits_empty_mask() -> None:
     """A still sensor gives no informative pairs: the chunk inherits (here: nothing)."""
     cfg = load_ingest_config().body_mask
