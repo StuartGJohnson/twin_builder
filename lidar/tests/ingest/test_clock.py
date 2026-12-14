@@ -247,3 +247,38 @@ def test_piece_not_applied_beyond_its_span() -> None:
         h_new = np.array([int(h.max()) + round(past_s * 1e9)], dtype=np.int64)
         r_new = piece.apply(h_new) + 500_000  # a plausible 0.5 ms delay
         assert cmap.assign(h_new, r_new).tolist() == [expected]
+
+
+def test_frequent_glitches_keep_the_epoch() -> None:
+    """A glitch every 75 samples: every good run is under 0.2 s, but together they are one piece.
+
+    Persistence tested run by run discarded all good data and the fit failed.
+    """
+    h, r, true = _stream(20, 2.0, 4.0, 250.0)
+    h = h.copy()
+    bad = np.arange(37, int(h.shape[0]), 75)
+    h[bad] += 3_000 * 10**9 * np.arange(1, bad.shape[0] + 1)
+    cmap, _, _ = _fit(h, r)
+    assert len(cmap.pieces) == 1
+    assert np.flatnonzero(cmap.assign(h, r) < 0).tolist() == bad.tolist()
+    keep = np.ones(int(h.shape[0]), dtype=bool)
+    keep[bad] = False
+    assert np.max(np.abs(cmap.apply(h[keep], r[keep]) - true[keep])) < 100_000  # 0.1 ms
+
+
+def test_glitches_never_join_a_real_reset() -> None:
+    """Glitches on both sides of a real reset: two pieces, each epoch's data joined."""
+    h1, r1, t1 = _stream(21, 2.0, 4.0, 250.0)
+    h2, r2, t2 = _stream(22, 2.0, 4.0, 250.0)
+    shift = 4 * 10**9 + 4_000_000  # the clock restarts at H0
+    h = np.r_[h1, h2]
+    r = np.r_[r1, r2 + shift]
+    true = np.r_[t1, t2 + shift]
+    bad = np.concatenate([np.arange(37, 1000, 75), np.arange(1037, 2000, 75)])
+    h[bad] += 3_000 * 10**9 * np.arange(1, bad.shape[0] + 1)
+    cmap, _, _ = _fit(h, r)
+    assert len(cmap.pieces) == 2
+    assert np.flatnonzero(cmap.assign(h, r) < 0).tolist() == bad.tolist()
+    keep = np.ones(int(h.shape[0]), dtype=bool)
+    keep[bad] = False
+    assert np.max(np.abs(cmap.apply(h[keep], r[keep]) - true[keep])) < 100_000  # 0.1 ms

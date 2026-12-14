@@ -183,6 +183,57 @@ def split_pieces(
     return [(bounds[i], bounds[i + 1]) for i in range(len(bounds) - 1)]
 
 
+def group_epochs(
+    h: Int64[np.ndarray, " N"],
+    r: Int64[np.ndarray, " N"],
+    reset_jump_ns: int,
+    reorder_max_ns: int,
+    max_delay_ns: int,
+) -> list[Int64[np.ndarray, " M"]]:
+    """Join the runs between stamp jumps into clock epochs (sec:hw-clock).
+
+    A glitch cuts good data into runs; "the piece continues across it" means the
+    runs on either side belong together. A run continues an earlier epoch when
+    its first stamp follows that epoch's last stamp without a reset (a step
+    within ``-reorder_max_ns .. reset_jump_ns``) and the receive-time step agrees
+    with the hardware step at the session scale within ``max_delay_ns``. The
+    scale is the affine fit (eq:clock-lp) of the longest run; of several
+    epochs that qualify, the most recently extended one is taken.
+
+    Args:
+        h: hardware stamps (ns) in message order, shape (N,).
+        r: receive times (ns, host clock), shape (N,).
+
+    Returns:
+        Message indices of each epoch, in order of the epochs' first messages.
+    """
+    runs = split_pieces(h, reset_jump_ns, reorder_max_ns)
+    fittable = [(b - a, a, b) for a, b in runs if int(h[a:b].max()) > int(h[a:b].min())]
+    if not fittable:
+        return [np.arange(a, b, dtype=np.int64) for a, b in runs]
+    _, a0, b0 = max(fittable)
+    scale = fit_affine_envelope(h[a0:b0], r[a0:b0])[0]
+    members: list[list[tuple[int, int]]] = []
+    last: list[int] = []  # index of each epoch's last message
+    for a, b in runs:
+        best = -1
+        for e, k in enumerate(last):
+            dh = int(h[a]) - int(h[k])
+            if not -reorder_max_ns <= dh <= reset_jump_ns:
+                continue
+            if abs((int(r[a]) - int(r[k])) - scale * dh) > max_delay_ns:
+                continue
+            if best < 0 or int(r[k]) > int(r[last[best]]):
+                best = e
+        if best < 0:
+            members.append([(a, b)])
+            last.append(b - 1)
+        else:
+            members[best].append((a, b))
+            last[best] = b - 1
+    return [np.concatenate([np.arange(a, b, dtype=np.int64) for a, b in m]) for m in members]
+
+
 def is_persistent(
     h: Int64[np.ndarray, " N"],
     r: Int64[np.ndarray, " N"],
@@ -382,11 +433,11 @@ def fit_clock_map(
     drift probe exceeds ``drift_max_s``, in which case it is refitted
     piecewise-linear over ``window_ns`` windows joined continuously.
 
-    Only a persistent jump starts a piece (``is_persistent``). Shorter or
-    inconsistent excursions are stamp glitches: their messages are left out of
-    the fit, the remaining messages are split again so that a piece continues
-    across a glitch, and ``ClockMap.assign`` reports the glitch messages as
-    fitting no piece.
+    Runs between stamp jumps are first joined into clock epochs
+    (``group_epochs``), so that good data separated by glitches stays one
+    epoch; then only a persistent epoch becomes a piece (``is_persistent``).
+    Shorter or inconsistent epochs are stamp glitches: their messages are left
+    out of the fit and ``ClockMap.assign`` reports them as fitting no piece.
 
     Args:
         h: hardware stamps (ns) in message order, shape (N,).
@@ -404,12 +455,10 @@ def fit_clock_map(
     pieces: list[ClockPiece] = []
     stats: list[EnvelopeStats] = []
     piecewise: list[bool] = []
-    keep = np.zeros(h.shape[0], dtype=bool)
-    for start, stop in split_pieces(h, reset_jump_ns, reorder_max_ns):
-        keep[start:stop] = is_persistent(h[start:stop], r[start:stop], min_piece_hw_ns, line_tol_ns)
-    h, r = h[keep], r[keep]
-    for start, stop in split_pieces(h, reset_jump_ns, reorder_max_ns):
-        hs, rs = h[start:stop], r[start:stop]
+    for idx in group_epochs(h, r, reset_jump_ns, reorder_max_ns, max_delay_ns):
+        if not is_persistent(h[idx], r[idx], min_piece_hw_ns, line_tol_ns):
+            continue  # a stamp glitch: its messages fit no piece and are counted
+        hs, rs = h[idx], r[idx]
         if hs.shape[0] < 2:
             continue
         piece = affine_piece(hs, rs)
