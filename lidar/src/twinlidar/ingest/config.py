@@ -88,6 +88,11 @@ class BodyMaskConfig:
     min_fit_points: int
     line_ratio: float
     sigma_n_min_rad: float
+    guard_band_factor: float
+    guard_shell_m: float
+    guard_support_radius_m: float
+    guard_support_fraction: float
+    guard_coplanar_deg: float
     inherit_fraction: float
     rig_boxes: tuple[tuple[float, float, float, float, float, float], ...]
 

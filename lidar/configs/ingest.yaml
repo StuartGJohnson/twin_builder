@@ -68,6 +68,13 @@ body_mask:              # sec:body-mask; [A] defaults
   informative_factor: 3.0      # pair informative when d_safe >= factor * s_b
   min_fit_points: 5            # fewer returns: no PCA fit, d_safe = |Delta|
   line_ratio: 0.1              # line-like when lambda_1 < ratio * lambda_2 (eq:body-line-safe)
+  # Boundary guard (sec:body-mask): veto candidates near the ball edge whose fit
+  # continues outside the ball.
+  guard_band_factor: 2.0       # candidates within factor * s_b of the edge
+  guard_shell_m: 0.3           # support shell r_b < |x| <= r_b + shell
+  guard_support_radius_m: 0.3  # support returns within this distance of c_v
+  guard_support_fraction: 0.5  # vetoed if supported in >= this fraction of hit windows
+  guard_coplanar_deg: 10.0     # veto spreads to connected candidates with fits within this angle
   sigma_n_min_rad: 0.05        # floor of sigma_n and sigma_e (eq:body-normal-safe, eq:body-line-safe)
   inherit_fraction: 0.5        # [I] chunk inherits when fewer hit voxels than this reach P_min
   # Fixed rig mask M_0: axis-aligned boxes in the lidar frame, [xmin, ymin, zmin, xmax, ymax, zmax] (m).

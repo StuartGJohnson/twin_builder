@@ -24,13 +24,6 @@ from . import body_scene as S
 # Standard mounts of sec:synthetic at both ends of their carrying-height ranges.
 MOUNT_CASES = [("dome_up", 1.0), ("dome_up", 1.4), ("tilted", 1.0), ("tilted", 1.6)]
 
-FREE_SPACE_ISSUE = (
-    "spec issue: F_v counts pass-throughs of voxel v alone while h_{v,k} uses v and its "
-    "26 neighbours, so voxels at silhouettes, around thin parts and under sway are both "
-    "hit and seen empty in the same window (median F_v = 1.0 for unmasked operator "
-    "voxels); reported to the owner"
-)
-
 
 @lru_cache(maxsize=8)
 def _mask(mount: str, height_m: float, rig_mask: bool) -> BodyMask:
@@ -71,7 +64,16 @@ def test_world_kept(mount: str, height_m: float) -> None:
 
 
 @pytest.mark.slow
-@pytest.mark.xfail(strict=True, reason=FREE_SPACE_ISSUE)
+@pytest.mark.parametrize(("mount", "height_m"), MOUNT_CASES)
+def test_dilation_stays_in_ball(mount: str, height_m: float) -> None:
+    """sec:body-mask: dilation never adds voxels with |c_v| > r_b (M_0 empty here)."""
+    m = _mask(mount, height_m, False)
+    if m.voxels.shape[0]:
+        c = m.grid.centres(m.voxels.astype(np.int64))
+        assert np.linalg.norm(c, axis=1).max() <= load_ingest_config().body_mask.radius_m
+
+
+@pytest.mark.slow
 @pytest.mark.parametrize(("mount", "height_m"), MOUNT_CASES)
 def test_operator_masked(mount: str, height_m: float) -> None:
     """sec:eval-body: >= 99% of operator returns in the field of view labelled (ingest only).
@@ -86,7 +88,6 @@ def test_operator_masked(mount: str, height_m: float) -> None:
 
 
 @pytest.mark.slow
-@pytest.mark.xfail(strict=True, reason=FREE_SPACE_ISSUE)
 @pytest.mark.parametrize(("mount", "height_m"), MOUNT_CASES)
 def test_offset_mast_masked_without_rig_mask(mount: str, height_m: float) -> None:
     """sec:eval-body: with M_0 empty, the offset camera mast is masked automatically."""
@@ -154,7 +155,9 @@ def test_floor_under_yaw_not_informative() -> None:
     grid = VoxelGrid.make(cfg.voxel_m, cfg.radius_m)
     v = grid.index(np.array([[0.3, 0.2, -0.8]]))
     up = np.array([[0.0, 0.0, 1.0]])
-    hit = WindowHits(v, np.array([FIT_SURFACE], np.int8), up, np.array([cfg.sigma_n_min_rad]))
+    hit = WindowHits(
+        v, np.array([FIT_SURFACE], np.int8), up, np.array([cfg.sigma_n_min_rad]), grid.centres(v)
+    )
     k = 30
     yaw = so3_exp(np.c_[np.zeros(k), np.zeros(k), np.linspace(0, 6.0, k)])
     # Hit in every window: sensor-fixed-like if every pair were informative.
@@ -163,6 +166,78 @@ def test_floor_under_yaw_not_informative() -> None:
     tilt = so3_exp(np.c_[0.5 * np.sin(np.arange(k)), np.zeros(k), np.linspace(0, 6.0, k)])
     masked, _ = _chunk_mask([hit] * k, [np.zeros(0, np.int64)] * k, tilt, grid, cfg)
     assert masked.shape[0] == 1  # same hits with tilt: informative and consistent -> masked
+
+
+def _tilt_rotations(k: int) -> np.ndarray:
+    return so3_exp(np.c_[0.5 * np.sin(np.arange(k)), np.zeros(k), np.linspace(0, 6.0, k)])
+
+
+def test_pass_through_judged_at_hit_scale() -> None:
+    """sec:body-mask: f_{v,k} counts only when h_{v,k} = 0 (same scale as the hit)."""
+    from twinlidar.ingest.body_mask import (
+        FIT_NONE,
+        VoxelGrid,
+        WindowHits,
+        _chunk_mask,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    cfg = load_ingest_config().body_mask
+    grid = VoxelGrid.make(cfg.voxel_m, cfg.radius_m)
+    v = grid.index(np.array([[0.5, 0.3, 0.2]]))
+    k = 30
+    hit = WindowHits(
+        v, np.array([FIT_NONE], np.int8), np.zeros((1, 3)), np.zeros(1), grid.centres(v)
+    )
+    # Hit in every window and also crossed by rays (a silhouette voxel): still masked.
+    masked, _ = _chunk_mask([hit] * k, [v] * k, _tilt_rotations(k), grid, cfg)
+    assert masked.tolist() == v.tolist()
+    # Seen empty in windows where it is not hit: F_v > f_max, not masked.
+    hits = [
+        hit
+        if i % 2 == 0
+        else WindowHits(*(x[:0] for x in (hit.voxels, hit.kind, hit.axis, hit.sigma, hit.centre)))
+        for i in range(k)
+    ]
+    masked, _ = _chunk_mask(hits, [v] * k, _tilt_rotations(k), grid, cfg)
+    assert masked.shape[0] == 0
+
+
+def test_boundary_guard_vetoes_surface_continuing_outside() -> None:
+    """sec:body-mask, boundary guard: a plane cut by the ball edge is vetoed with its patch."""
+    from twinlidar.ingest.body_mask import (
+        FIT_SURFACE,
+        VoxelGrid,
+        WindowHits,
+        _boundary_guard,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    cfg = load_ingest_config().body_mask
+    grid = VoxelGrid.make(cfg.voxel_m, cfg.radius_m)
+    # A horizontal plane z = -0.9: three candidate voxels in a row, the outer one
+    # within 2 s_b of the ball edge; one unrelated candidate near the sensor.
+    pts = np.array(
+        [[0.375, 0.025, -0.9], [0.325, 0.025, -0.9], [0.275, 0.025, -0.9], [0.2, 0.2, 0.2]]
+    )
+    vox = grid.index(pts)
+    order = np.argsort(vox)
+    vox = vox[order]
+    n = int(vox.shape[0])
+    centre = grid.centres(vox)
+    axis = np.tile([0.0, 0.0, 1.0], (n, 1))
+    wh = WindowHits(vox, np.full(n, FIT_SURFACE, np.int8), axis, np.full(n, 0.05), centre)
+    k = 6
+    rng = np.random.default_rng(0)
+    xy = rng.uniform(-1.0, 1.0, (4000, 2))
+    plane = np.c_[xy, np.full(4000, -0.9) + rng.normal(0, 0.005, 4000)]
+    r = np.linalg.norm(plane, axis=1)
+    shell_on = plane[(r > cfg.radius_m) & (r <= cfg.radius_m + cfg.guard_shell_m)]
+    kept = _boundary_guard(vox, [wh] * k, [shell_on] * k, grid, cfg)
+    sensor_side = grid.index(pts[3:4])
+    assert kept.tolist() == sensor_side.tolist()  # the whole coplanar row is vetoed
+    # Shell returns off the plane (a wall 20 cm lower) give no support: nothing vetoed.
+    shell_off = shell_on - np.array([0.0, 0.0, 0.2])
+    kept = _boundary_guard(vox, [wh] * k, [shell_off] * k, grid, cfg)
+    assert kept.tolist() == vox.tolist()
 
 
 def test_no_rotation_inherits_empty_mask() -> None:

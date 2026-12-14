@@ -140,12 +140,14 @@ class WindowHits:
         axis: surface normal e_0 or line direction e_2 (unit, frame L), shape (H, 3).
         sigma: its angular uncertainty (rad): sigma_n = max(sqrt(l0/l1), s_min) for
             surfaces, sigma_e = max(sqrt(l1/l2), s_min) for lines, shape (H,).
+        centre: centroid mu of the fitted returns (m, frame L), shape (H, 3).
     """
 
     voxels: Int64[np.ndarray, " H"]
     kind: Int8[np.ndarray, " H"]
     axis: Float64[np.ndarray, "H 3"]
     sigma: Float64[np.ndarray, " H"]
+    centre: Float64[np.ndarray, "H 3"]
 
 
 def _neighbourhood_sum(
@@ -196,7 +198,11 @@ def _window_hits(
         cov[:, j, i] = c
     if hit.shape[0] == 0:
         return WindowHits(
-            hit, np.zeros(0, np.int8), np.zeros((0, 3), np.float64), np.zeros(0, np.float64)
+            hit,
+            np.zeros(0, np.int8),
+            np.zeros((0, 3), np.float64),
+            np.zeros(0, np.float64),
+            np.zeros((0, 3), np.float64),
         )
     evals, evecs = np.linalg.eigh(cov)  # ascending: lambda_0 <= lambda_1 <= lambda_2
     lam = np.maximum(evals, 0.0)
@@ -207,7 +213,7 @@ def _window_hits(
     num = np.where(line, lam[:, 1], lam[:, 0])
     den = np.maximum(np.where(line, lam[:, 2], lam[:, 1]), 1e-30)
     sigma = np.maximum(np.sqrt(num / den), sigma_min)  # eq:body-normal-safe, eq:body-line-safe
-    return WindowHits(hit, kind, axis, sigma)
+    return WindowHits(hit, kind, axis, sigma, mean)
 
 
 def _window_free(
@@ -352,12 +358,151 @@ def _chunk_mask(
         num += np.sum(inf & hk & hl, axis=0)
         den += np.sum(inf & (hk | hl), axis=0)
         npairs += np.sum(inf, axis=0)  # |P_v|
+    # f_{v,k} needs h_{v,k} = 0: the whole neighbourhood was seen empty, the same
+    # scale as the hit (sec:body-mask, pass-through).
+    f &= ~h
     s = np.where(den > 0, num / np.maximum(den, 1), 0.0)
     f_den = np.sum(h | f, axis=0)
     fv = np.where(f_den > 0, np.sum(f, axis=0) / np.maximum(f_den, 1), 1.0)
     masked = (npairs >= cfg.min_pairs) & (s >= cfg.min_score) & (fv <= cfg.max_free)
     coverage = float(np.mean(npairs >= cfg.min_pairs))
     return cand[masked], coverage
+
+
+def _fits_of(
+    cand: Int64[np.ndarray, " M"], hits: list[WindowHits]
+) -> tuple[
+    Bool[np.ndarray, "K M"],
+    Int8[np.ndarray, "K M"],
+    Float64[np.ndarray, "K M 3"],
+    Float64[np.ndarray, "K M 3"],
+]:
+    """Per window: hit flag, fit kind, axis and centroid of the voxels ``cand`` (sorted)."""
+    k, m = len(hits), cand.shape[0]
+    hit = np.zeros((k, m), dtype=bool)
+    kind = np.zeros((k, m), dtype=np.int8)
+    axis = np.zeros((k, m, 3), dtype=np.float64)
+    centre = np.zeros((k, m, 3), dtype=np.float64)
+    for i, wh in enumerate(hits):
+        pos = np.searchsorted(cand, wh.voxels)
+        ok = (pos < m) & (cand[np.minimum(pos, m - 1)] == wh.voxels)
+        p, j = pos[ok], np.flatnonzero(ok)
+        hit[i, p] = True
+        kind[i, p] = wh.kind[j]
+        axis[i, p] = wh.axis[j]
+        centre[i, p] = wh.centre[j]
+    return hit, kind, axis, centre
+
+
+def _fit_distance(
+    kind: Int8[np.ndarray, " Q"],
+    axis: Float64[np.ndarray, "Q 3"],
+    centre: Float64[np.ndarray, "Q 3"],
+    x: Float64[np.ndarray, "Q 3"],
+) -> Float64[np.ndarray, " Q"]:
+    """Distance of points x from a fitted plane (surface) or line through ``centre`` (m)."""
+    rel: Float64[np.ndarray, "Q 3"] = x - centre
+    along: Float64[np.ndarray, " Q"] = np.sum(rel * axis, axis=1)
+    across: Float64[np.ndarray, " Q"] = np.sqrt(
+        np.maximum(np.sum(rel * rel, axis=1) - along * along, 0.0)
+    )
+    out: Float64[np.ndarray, " Q"] = np.where(kind == FIT_SURFACE, np.abs(along), across)
+    return out
+
+
+def _boundary_guard(
+    masked: Int64[np.ndarray, " C"],
+    hits: list[WindowHits],
+    shells: list[Float64[np.ndarray, "S 3"]],
+    grid: VoxelGrid,
+    cfg: BodyMaskConfig,
+) -> Int64[np.ndarray, " D"]:
+    """Veto candidates whose fit continues outside the ball (sec:body-mask, boundary guard).
+
+    A candidate within ``guard_band_factor * s_b`` of the ball edge is vetoed if, in
+    at least ``guard_support_fraction`` of the windows in which it is hit, at least
+    n_min shell returns (r_b < |x| <= r_b + shell) lie within s_b of its fitted
+    plane or line and within ``guard_support_radius_m`` of c_v. Voxels without a fit
+    in a window give no support in that window. The veto spreads through
+    26-connected candidates whose fits in the same window are of the same kind,
+    with axes within ``guard_coplanar_deg`` and offsets within s_b, in at least
+    half of the windows where both have such fits.
+
+    Args:
+        masked: candidate voxels passing eq:body-test, sorted.
+        hits: per window of the chunk, hit voxels with their fits.
+        shells: per window, returns in the support shell (m, frame L), shape (S, 3).
+
+    Returns:
+        The candidates that survive the guard, sorted.
+    """
+    if masked.shape[0] == 0 or not hits:
+        return masked
+    c = grid.centres(masked)
+    edge = np.linalg.norm(c, axis=1) > cfg.radius_m - cfg.guard_band_factor * cfg.voxel_m
+    if not edge.any():
+        return masked
+    hit, kind, axis, centre = _fits_of(masked, hits)
+    k = len(hits)
+    supported = np.zeros(masked.shape[0], dtype=np.int64)
+    edge_idx = np.flatnonzero(edge)
+    for w in range(k):
+        q = edge_idx[hit[w, edge_idx] & (kind[w, edge_idx] != FIT_NONE)]
+        if q.shape[0] == 0 or shells[w].shape[0] < cfg.min_hits:
+            continue
+        tree = _libs.spatial().cKDTree(shells[w])
+        near: list[list[int]] = tree.query_ball_point(c[q], r=cfg.guard_support_radius_m)
+        for j, idx in zip(q.tolist(), near, strict=True):
+            if len(idx) < cfg.min_hits:
+                continue
+            x: Float64[np.ndarray, "Q 3"] = shells[w][np.asarray(idx, dtype=np.int64)]
+            n_pts = int(x.shape[0])
+            kind_wj = int(kind[w, j])
+            dist = _fit_distance(
+                np.full(n_pts, kind_wj, dtype=np.int8),
+                np.broadcast_to(axis[w, j], (n_pts, 3)),
+                np.broadcast_to(centre[w, j], (n_pts, 3)),
+                x,
+            )
+            if int(np.count_nonzero(dist <= cfg.voxel_m)) >= cfg.min_hits:
+                supported[j] += 1
+    n_hit = hit.sum(axis=0)
+    veto = edge & (n_hit > 0) & (supported >= cfg.guard_support_fraction * n_hit)
+    if not veto.any():
+        return masked
+
+    # Spread the veto through connected, coplanar candidates (a floor patch as a whole).
+    cos_max = np.cos(np.radians(cfg.guard_coplanar_deg))
+    g = grid.size
+    ijk = np.stack(np.unravel_index(masked, (g, g, g)), axis=1)
+    pos_of = {int(v): i for i, v in enumerate(masked.tolist())}
+    offsets = [
+        (a, b, d)
+        for a in (-1, 0, 1)
+        for b in (-1, 0, 1)
+        for d in (-1, 0, 1)
+        if (a, b, d) != (0, 0, 0)
+    ]
+    stack = np.flatnonzero(veto).tolist()
+    while stack:
+        i = stack.pop()
+        for da, db, dd in offsets:
+            nb = ijk[i] + (da, db, dd)
+            if np.any(nb < 0) or np.any(nb >= g):
+                continue
+            u = pos_of.get(int(np.ravel_multi_index(tuple(nb), (g, g, g))))
+            if u is None or veto[u]:
+                continue
+            both = hit[:, i] & hit[:, u] & (kind[:, i] != FIT_NONE) & (kind[:, i] == kind[:, u])
+            if not both.any():
+                continue
+            cosang = np.abs(np.sum(axis[both, i] * axis[both, u], axis=1))
+            off = _fit_distance(kind[both, i], axis[both, i], centre[both, i], centre[both, u])
+            same = (cosang >= cos_max) & (off <= cfg.voxel_m)
+            if np.count_nonzero(same) >= 0.5 * np.count_nonzero(both):
+                veto[u] = True
+                stack.append(u)
+    return masked[~veto]
 
 
 def compute_body_mask(
@@ -409,6 +554,9 @@ def compute_body_mask(
     flat_all = grid.index(pt_xyz)
     hits: list[WindowHits] = []
     frees: list[Int64[np.ndarray, " F"]] = []
+    shells: list[Float64[np.ndarray, "S 3"]] = []
+    rng_all = np.linalg.norm(pt_xyz, axis=1)
+    in_shell = (rng_all > cfg.radius_m) & (rng_all <= cfg.radius_m + cfg.guard_shell_m)
     for w in range(n_win):
         a, b = int(bounds[w]), int(bounds[w + 1])
         hits.append(
@@ -424,6 +572,7 @@ def compute_body_mask(
             )
         )
         frees.append(_window_free(grid, pt_xyz[a:b], cfg.min_hits))
+        shells.append(np.asarray(pt_xyz[a:b][in_shell[a:b]], dtype=np.float64))
 
     # Orientation of L at each window midpoint (eq:body-rot): R_{L0 Lk} = R_LB R_{B0 Bk} R_BL.
     rot_b = gyro_rotations(imu_t_ns, gyro, gyro_bias)
@@ -446,6 +595,7 @@ def compute_body_mask(
         raw, coverage = _chunk_mask(
             [hits[w] for w in ws], [frees[w] for w in ws], rot_l[ws], grid, cfg
         )
+        raw = _boundary_guard(raw, [hits[w] for w in ws], [shells[w] for w in ws], grid, cfg)
         inherit = coverage < cfg.inherit_fraction
         chosen = prev if inherit else raw
         prev = chosen
@@ -458,6 +608,7 @@ def compute_body_mask(
             ),
             dtype=np.bool_,
         ).ravel()
+        dilated &= ball  # dilation stays within the ball (sec:body-mask)
         dilated[rig] = True
         masks.append(np.flatnonzero(dilated).astype(np.int64))
         t0s.append(c0)

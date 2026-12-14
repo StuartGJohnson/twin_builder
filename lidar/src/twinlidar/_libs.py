@@ -23,6 +23,11 @@ def ndimage() -> Any:  # Any: SciPy ships no type information for pyright
     return importlib.import_module("scipy.ndimage")
 
 
+def spatial() -> Any:  # Any: SciPy ships no type information for pyright
+    """scipy.spatial (cKDTree)."""
+    return importlib.import_module("scipy.spatial")
+
+
 def optimize() -> Any:  # Any: SciPy ships no type information for pyright
     """The ``scipy.optimize`` module."""
     return importlib.import_module("scipy.optimize")
