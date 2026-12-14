@@ -76,6 +76,11 @@ def check_cloud_ordering(
         The ordering summary; ``errors`` lists every violation.
     """
     t = np.asarray(time_s, dtype=np.float64)
+    bad = np.flatnonzero(~np.isfinite(t))
+    if bad.shape[0]:
+        return CloudOrdering(
+            0.0, 0, 0.0, (), (f"{bad.shape[0]} non-finite point times (first at return {bad[0]})",)
+        )
     if t.shape[0] < 2:
         return CloudOrdering(0.0, 0, 0.0, (), ())
     d = np.diff(t)

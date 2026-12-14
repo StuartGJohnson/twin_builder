@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from twinlidar.ingest.ordering import CloudOrdering, check_cloud_ordering
 
@@ -51,3 +52,16 @@ def test_reference_bag_rule_on_dropped_returns() -> None:
     rng = np.random.default_rng(3)
     t = packet_times(rng, 18, INC, max_drop=35)
     assert _check(t.astype(np.float32)).errors == ()
+
+
+@pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
+@pytest.mark.parametrize("where", [0, 299, 599])
+def test_non_finite_time_rejected(value: float, where: int) -> None:
+    """A NaN or infinite point time is an ordering error, wherever it is."""
+    t = np.arange(600) * 1.5625e-5
+    t[where] = value
+    res = check_cloud_ordering(
+        t, max_backward_s=5e-4, packet_size=300, max_dropped_per_packet=40, step_tolerance=0.05
+    )
+    assert res.errors
+    assert "non-finite" in res.errors[0]
