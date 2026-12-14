@@ -6,6 +6,8 @@ import argparse
 import sys
 from pathlib import Path
 
+import numpy as np
+
 
 def _ingest(args: argparse.Namespace) -> int:
     from twinlidar.ingest import load_ingest_config, run_ingest
@@ -33,6 +35,20 @@ def _ingest(args: argparse.Namespace) -> int:
     return 0
 
 
+def _imu_calib(args: argparse.Namespace) -> int:
+    from twinlidar.ingest import load_ingest_config
+    from twinlidar.ingest.imu_calib import save_calibration
+    from twinlidar.ingest.stage import run_imu_calibration
+
+    cfg = load_ingest_config(args.config)
+    cal = run_imu_calibration(args.bag, cfg, args.serial)
+    save_calibration(args.out, cal)
+    print(f"imu-calib -> {args.out}")
+    print(f"  poses {cal.n_poses}, residual RMS {cal.residual_rms_m_s2:.4f} m/s^2")
+    print(f"  scale {np.round(cal.scale, 5).tolist()}, bias {np.round(cal.bias, 4).tolist()} m/s^2")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Entry point of the ``twinlidar`` command."""
     parser = argparse.ArgumentParser(prog="twinlidar")
@@ -50,6 +66,13 @@ def main(argv: list[str] | None = None) -> int:
         help="rosbag2 directory; repeat for several, in recording order",
     )
     p_ing.add_argument("--config", type=Path, default=None)
+    p_cal = sub.add_parser(
+        "imu-calib", help="accelerometer calibration from a rest-pose recording (sec:imu-calib)"
+    )
+    p_cal.add_argument("--bag", type=Path, required=True, help="calibration rosbag2 directory")
+    p_cal.add_argument("--out", type=Path, required=True, help="calibration YAML to write")
+    p_cal.add_argument("--serial", required=True, help="serial number of the IMU unit")
+    p_cal.add_argument("--config", type=Path, default=None)
     args = parser.parse_args(argv)
 
     if not args.skip_env_check:
@@ -58,6 +81,8 @@ def main(argv: list[str] | None = None) -> int:
         run_startup_checks()
     if args.stage == "ingest":
         return _ingest(args)
+    if args.stage == "imu-calib":
+        return _imu_calib(args)
     parser.error(f"unknown stage {args.stage}")
     return 2
 

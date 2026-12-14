@@ -54,10 +54,19 @@ class HealthConfig:
 
 
 @dataclass(frozen=True)
+class ImuCalibrationConfig:
+    file: str
+    min_pose_s: float
+    min_poses: int
+    max_residual_rms_m_s2: float
+
+
+@dataclass(frozen=True)
 class StaticStartConfig:
-    min_duration_s: float
-    max_gyro_norm_rad_s: float
-    max_acc_deviation_m_s2: float
+    window_s: float
+    eps_gyro_rad_s: float
+    eps_acc_m_s2: float
+    max_norm_fraction: float
     fallback_duration_s: float
     gravity_m_s2: float
 
@@ -74,6 +83,7 @@ class BodyMaskConfig:
     min_score: float
     max_free: float
     informative_factor: float
+    planar_ratio: float
     inherit_fraction: float
     rig_boxes: tuple[tuple[float, float, float, float, float, float], ...]
 
@@ -86,6 +96,7 @@ class IngestConfig:
     clock: ClockConfig
     ordering: OrderingConfig
     health: HealthConfig
+    imu_calibration: ImuCalibrationConfig
     static_start: StaticStartConfig
     body_mask: BodyMaskConfig
 

@@ -64,6 +64,12 @@ def test_meta_clock_and_rates(ingested: tuple[Path, SynthStreams]) -> None:
     assert abs(meta["rates"]["imu"]["rate_hz"] - 250.0) < 2.5
     assert abs(meta["rates"]["points"]["rate_hz"] - 64_000) / 64_000 < 0.1
     assert meta["static_start"]["found"]
+    assert len(meta["static_start"]["acc_bias_m_s2"]) == 3
+    assert meta["acc_calibration"] is None
+    assert "no_acc_calibration" in meta["health_flags"]
+    sizes = read_column(session / "ingest" / "clouds.parquet", "backward_sizes_s")
+    n_back = read_column(session / "ingest" / "clouds.parquet", "n_backward")
+    assert [len(x) for x in sizes] == n_back.tolist()
     assert meta["static_start"]["acc_unit_inferred"] == "m/s^2"
     assert (session / "ingest" / "provenance.yaml").exists()
     assert (session / "ingest" / "body_mask.npz").exists()

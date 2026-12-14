@@ -34,6 +34,13 @@ from twinlidar.ingest.clock import (
 )
 from twinlidar.ingest.config import IngestConfig
 from twinlidar.ingest.health import StreamHealth, imu_rate_stable, stream_health
+from twinlidar.ingest.imu_calib import (
+    AccCalibration,
+    CalibrationError,
+    fit_acc_calibration,
+    load_calibration,
+    rest_pose_means,
+)
 from twinlidar.ingest.ordering import CloudOrdering, OrderingError, check_cloud_ordering
 from twinlidar.ingest.static_start import StaticStart, detect_static_start
 from twinlidar.provenance import write_provenance, write_yaml
@@ -218,14 +225,20 @@ def run_ingest(session_dir: Path, bag_dirs: list[Path], cfg: IngestConfig) -> In
     order = np.argsort(pt_t, kind="stable")  # sec:point-time: stable sort before storage
     pt_t, xyz, intensity, ring = pt_t[order], xyz[order], intensity[order], ring[order]
 
+    # sec:imu-calib: ingest writes calibrated accelerometer readings.
+    cal = _load_acc_calibration(cfg)
+    if cal is not None:
+        acc = cal.apply(acc)
+
     ss = cfg.static_start
     static = detect_static_start(
         imu_t,
         gyro,
         acc,
-        min_duration_s=ss.min_duration_s,
-        max_gyro_norm_rad_s=ss.max_gyro_norm_rad_s,
-        max_acc_deviation_m_s2=ss.max_acc_deviation_m_s2,
+        window_s=ss.window_s,
+        eps_gyro_rad_s=ss.eps_gyro_rad_s,
+        eps_acc_m_s2=ss.eps_acc_m_s2,
+        max_norm_fraction=ss.max_norm_fraction,
         fallback_duration_s=ss.fallback_duration_s,
         gravity_m_s2=ss.gravity_m_s2,
     )
@@ -269,6 +282,8 @@ def run_ingest(session_dir: Path, bag_dirs: list[Path], cfg: IngestConfig) -> In
         flags.append("clock_reset")
     if not static.found:
         flags.append("no_static_start")
+    if cal is None:
+        flags.append("no_acc_calibration")
 
     out = session_dir / "ingest"
     out.mkdir(parents=True, exist_ok=True)
@@ -314,6 +329,9 @@ def run_ingest(session_dir: Path, bag_dirs: list[Path], cfg: IngestConfig) -> In
                 "increment_s": np.array([o.increment_s for o in ordering]),
                 "n_backward": n_back,
                 "max_backward_s": max_back,
+                "backward_sizes_s": pa.array(
+                    [list(o.backward_sizes_s) for o in ordering], type=pa.list_(pa.float64())
+                ),
             }
         ),
         out / "clouds.parquet",
@@ -361,11 +379,22 @@ def run_ingest(session_dir: Path, bag_dirs: list[Path], cfg: IngestConfig) -> In
             "t_start_ns": static.t_start_ns,
             "t_end_ns": static.t_end_ns,
             "gyro_bias_rad_s": static.gyro_bias.tolist(),
+            "acc_bias_m_s2": static.acc_bias.tolist(),
             "mean_acc_m_s2": static.mean_acc.tolist(),
             "acc_norm_m_s2": static_norm,
             "acc_unit_inferred": "m/s^2"
             if abs(static_norm - cfg.static_start.gravity_m_s2) < abs(static_norm - 1.0)
             else "g",
+        },
+        "acc_calibration": None
+        if cal is None
+        else {
+            "file": str(Path(cfg.imu_calibration.file).expanduser().resolve()),
+            "serial": cal.serial,
+            "acc_scale": cal.scale.tolist(),
+            "acc_bias_m_s2": cal.bias.tolist(),
+            "residual_rms_m_s2": cal.residual_rms_m_s2,
+            "n_poses": cal.n_poses,
         },
         "counts": {
             "points": int(pt_t.shape[0]),
@@ -390,6 +419,71 @@ def run_ingest(session_dir: Path, bag_dirs: list[Path], cfg: IngestConfig) -> In
         imu=imu_h,
         flags=tuple(flags),
     )
+
+
+def run_imu_calibration(bag_dir: Path, cfg: IngestConfig, serial: str) -> AccCalibration:
+    """Fit the accelerometer calibration of sec:imu-calib from a calibration recording.
+
+    Rest poses are the intervals passing eq:static-test for at least
+    ``imu_calibration.min_pose_s``; IMU times are mapped with the clock map first so
+    the window length is in real seconds.
+
+    Raises:
+        CalibrationError: too few poses, a rank-deficient pose set, or a residual
+            above ``imu_calibration.max_residual_rms_m_s2``.
+    """
+    raw = read_bag(bag_dir, cfg.topics.cloud, cfg.topics.imu)
+    ck = cfg.clock
+    cmap, _, _ = fit_clock_map(
+        raw.imu.stamp_ns,
+        raw.imu.recv_ns,
+        reset_jump_ns=round(ck.reset_jump_s * 1e9),
+        reorder_max_ns=round(ck.reorder_max_s * 1e9),
+        window_ns=round(ck.window_s * 1e9),
+        probe_ns=round(ck.envelope_probe_s * 1e9),
+        drift_max_s=ck.envelope_drift_max_s,
+    )
+    t = cmap.apply(raw.imu.stamp_ns, raw.imu.recv_ns)
+    order = np.argsort(t, kind="stable")
+    ss = cfg.static_start
+    ic = cfg.imu_calibration
+    means = rest_pose_means(
+        t[order],
+        raw.imu.gyro[order],
+        raw.imu.acc[order],
+        window_s=ss.window_s,
+        eps_gyro_rad_s=ss.eps_gyro_rad_s,
+        eps_acc_m_s2=ss.eps_acc_m_s2,
+        # The calibration is what corrects |a|; accept any norm within 20% of g here.
+        max_norm_fraction=max(ss.max_norm_fraction, 0.2),
+        gravity_m_s2=ss.gravity_m_s2,
+        min_pose_s=ic.min_pose_s,
+    )
+    if means.shape[0] < ic.min_poses:
+        raise CalibrationError(
+            f"{bag_dir}: found {means.shape[0]} rest poses of >= {ic.min_pose_s} s, "
+            f"need {ic.min_poses}"
+        )
+    cal = fit_acc_calibration(means, ss.gravity_m_s2, serial=serial)
+    if cal.residual_rms_m_s2 > ic.max_residual_rms_m_s2:
+        raise CalibrationError(
+            f"calibration residual {cal.residual_rms_m_s2:.4f} m/s^2 exceeds "
+            f"{ic.max_residual_rms_m_s2} m/s^2: a full (non-diagonal) S_a is needed"
+        )
+    return cal
+
+
+def _load_acc_calibration(cfg: IngestConfig) -> AccCalibration | None:
+    """The unit's accelerometer calibration, or None (sec:imu-calib: then S_a = I)."""
+    if not cfg.imu_calibration.file:
+        return None
+    cal = load_calibration(Path(cfg.imu_calibration.file).expanduser())
+    if cal.residual_rms_m_s2 > cfg.imu_calibration.max_residual_rms_m_s2:
+        raise CalibrationError(
+            f"calibration residual {cal.residual_rms_m_s2:.4f} m/s^2 exceeds "
+            f"{cfg.imu_calibration.max_residual_rms_m_s2} m/s^2: a full S_a is needed"
+        )
+    return cal
 
 
 def _write_mask(path: Path, mask: BodyMask) -> None:

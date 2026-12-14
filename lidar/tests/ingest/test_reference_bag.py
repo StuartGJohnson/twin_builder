@@ -61,4 +61,5 @@ def test_stationary_acceleration_is_m_per_s2(session: Path) -> None:
     """Resolves the unit question of sec:gravity: |a| at rest is ~g, not ~1."""
     ss = _meta(session)["static_start"]
     assert ss["acc_unit_inferred"] == "m/s^2"
+    assert ss["found"]  # eq:static-test with epsilons from this bag's noise
     assert abs(ss["acc_norm_m_s2"] - 9.80665) / 9.80665 < 0.05

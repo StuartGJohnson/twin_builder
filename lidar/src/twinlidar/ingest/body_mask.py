@@ -14,6 +14,9 @@ Implementation choices the spec leaves open (stated here, reported to the owner)
 * A chunk "has too little rotation" when fewer than ``inherit_fraction`` of its
   hit voxels reach P_min informative pairs.
 * Each point takes the mask of the chunk whose centre is nearest its time.
+* eq:body-normal-motion needs the normal of window k. When v is hit only in
+  window l, the normal from l is used with Q_lk; when hit in neither, the point
+  displacement (such pairs only count towards |P_v|).
 """
 
 from __future__ import annotations
@@ -123,19 +126,72 @@ def gyro_rotations(
     return out
 
 
-def _window_hits(
-    grid: VoxelGrid, flat: Int64[np.ndarray, " N"], min_hits: int, ball: Bool[np.ndarray, " G3"]
-) -> Int64[np.ndarray, " H"]:
-    """Voxels with >= min_hits returns in the voxel or its 26 neighbours (h_{v,k} = 1)."""
-    counts = np.bincount(flat[flat >= 0], minlength=grid.count).astype(np.int32)
+@dataclass(frozen=True)
+class WindowHits:
+    """Hit voxels of one window and the PCA surface fit at each (sec:body-mask).
+
+    Attributes:
+        voxels: hit voxel indices (h_{v,k} = 1), sorted, shape (H,).
+        normals: unit normal n_{v,k} (frame L) of the returns in v and its neighbours, (H, 3).
+        planar: the fit is planar (lambda_0 < planar_ratio * lambda_1), shape (H,).
+    """
+
+    voxels: Int64[np.ndarray, " H"]
+    normals: Float64[np.ndarray, "H 3"]
+    planar: Bool[np.ndarray, " H"]
+
+
+def _neighbourhood_sum(
+    grid: VoxelGrid, x: Float64[np.ndarray, " G3"]
+) -> Float64[np.ndarray, " G3"]:
+    """Sum of a per-voxel quantity over each voxel and its 26 neighbours."""
     g = grid.size
-    summed = np.asarray(
+    return np.asarray(
         _libs.ndimage().convolve(
-            counts.reshape(g, g, g), np.ones((3, 3, 3), dtype=np.int32), mode="constant"
+            x.reshape(g, g, g), np.ones((3, 3, 3), dtype=np.float64), mode="constant"
         ),
-        dtype=np.int64,
+        dtype=np.float64,
     ).ravel()
-    return np.flatnonzero((summed >= min_hits) & ball).astype(np.int64)
+
+
+def _window_hits(
+    grid: VoxelGrid,
+    flat: Int64[np.ndarray, " N"],
+    xyz: Float32[np.ndarray, "N 3"],
+    min_hits: int,
+    ball: Bool[np.ndarray, " G3"],
+    planar_ratio: float,
+) -> WindowHits:
+    """Hits h_{v,k}: >= min_hits returns in v or its 26 neighbours; plus normals n_{v,k}.
+
+    The normal is the PCA fit of the same returns (eq:body-normal-motion): the
+    eigenvector of the smallest eigenvalue of their covariance.
+    """
+    sel = flat >= 0
+    f = flat[sel]
+    p = np.asarray(xyz[sel], dtype=np.float64)
+    m = grid.count
+    stats = [np.bincount(f, minlength=m).astype(np.float64)]
+    stats += [np.bincount(f, weights=p[:, i], minlength=m) for i in range(3)]
+    pairs = [(0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2)]
+    stats += [np.bincount(f, weights=p[:, i] * p[:, j], minlength=m) for i, j in pairs]
+    summed = [_neighbourhood_sum(grid, x) for x in stats]
+    hit = np.flatnonzero((summed[0] >= min_hits) & ball).astype(np.int64)
+    n = summed[0][hit]
+    mean = np.stack([summed[1 + i][hit] for i in range(3)], axis=1) / n[:, None]
+    cov = np.empty((hit.shape[0], 3, 3), dtype=np.float64)
+    for k, (i, j) in enumerate(pairs):
+        c = summed[4 + k][hit] / n - mean[:, i] * mean[:, j]
+        cov[:, i, j] = c
+        cov[:, j, i] = c
+    if hit.shape[0]:
+        evals, evecs = np.linalg.eigh(cov)
+        normals = evecs[:, :, 0]
+        planar = evals[:, 0] < planar_ratio * evals[:, 1]
+    else:
+        normals = np.zeros((0, 3), dtype=np.float64)
+        planar = np.zeros(0, dtype=np.bool_)
+    return WindowHits(hit, normals, planar)
 
 
 def _window_free(
@@ -184,7 +240,7 @@ def _rig_voxels(
 
 
 def _chunk_mask(
-    hits: list[Int64[np.ndarray, " H"]],
+    hits: list[WindowHits],
     frees: list[Int64[np.ndarray, " F"]],
     rot_l: Float64[np.ndarray, "K 3 3"],
     grid: VoxelGrid,
@@ -192,8 +248,15 @@ def _chunk_mask(
 ) -> tuple[Int64[np.ndarray, " M"], float]:
     """Masked voxels of one chunk before dilation (eq:body-score, eq:body-test).
 
+    Informative pairs use eq:body-normal-motion: with Q_kl = R_k^T R_l the rotation
+    in L between windows, d = |n_{v,k}^T (Q_kl - I) c_v| when the fit in window k
+    is planar, else |(Q_kl - I) c_v|. When v is hit only in window l, its normal
+    from l is used with Q_lk = Q_kl^T (the same test seen from the other window).
+    When v is hit in neither window the pair cannot change S_v, and the point
+    displacement is used for |P_v|.
+
     Args:
-        hits: per window, hit voxel indices.
+        hits: per window, hit voxels with their normals.
         frees: per window, pass-through voxel indices.
         rot_l: per window, orientation of L relative to the session start, shape (K, 3, 3).
 
@@ -201,13 +264,19 @@ def _chunk_mask(
         Masked voxel indices, and the fraction of hit voxels with >= P_min informative pairs.
     """
     k = len(hits)
-    cand = np.unique(np.concatenate(hits)) if k else np.zeros(0, np.int64)
+    cand = np.unique(np.concatenate([w.voxels for w in hits])) if k else np.zeros(0, np.int64)
     if k < 2 or cand.shape[0] == 0:
         return np.zeros(0, dtype=np.int64), 0.0
-    h = np.zeros((k, cand.shape[0]), dtype=bool)
-    f = np.zeros((k, cand.shape[0]), dtype=bool)
+    nv = cand.shape[0]
+    h = np.zeros((k, nv), dtype=bool)
+    f = np.zeros((k, nv), dtype=bool)
+    normal = np.zeros((k, nv, 3), dtype=np.float64)
+    planar = np.zeros((k, nv), dtype=bool)
     for i in range(k):
-        h[i, np.searchsorted(cand, hits[i])] = True
+        pos_h = np.searchsorted(cand, hits[i].voxels)
+        h[i, pos_h] = True
+        normal[i, pos_h] = hits[i].normals
+        planar[i, pos_h] = hits[i].planar
         fi = frees[i]
         pos = np.searchsorted(cand, fi)
         ok = (pos < cand.shape[0]) & (cand[np.minimum(pos, cand.shape[0] - 1)] == fi)
@@ -218,16 +287,24 @@ def _chunk_mask(
     den = np.zeros(cand.shape[0], dtype=np.int64)
     npairs = np.zeros(cand.shape[0], dtype=np.int64)
     thresh = cfg.informative_factor * cfg.voxel_m
-    batch = max(1, 20_000_000 // (3 * cand.shape[0]))
+    batch = max(1, 6_000_000 // (3 * nv))
     eye = np.eye(3)
     for b0 in range(0, kk.shape[0], batch):
         kb, lb = kk[b0 : b0 + batch], ll[b0 : b0 + batch]
-        # A world point seen at c in L during window k is at R_l^T R_k c during window l
-        # (R_k = R_{L0 Lk}), so it moves by d = |(R_l^T R_k - I) c| (sec:body-mask).
-        m = np.swapaxes(rot_l[lb], 1, 2) @ rot_l[kb] - eye  # (P, 3, 3)
-        d = np.linalg.norm(np.einsum("pij,vj->pvi", m, centres), axis=2)  # (P, V)
-        inf = d >= thresh
+        # Q_kl = R_k^T R_l (R_k = R_{L0 Lk}); eq:body-normal-motion.
+        q = np.swapaxes(rot_l[kb], 1, 2) @ rot_l[lb]  # (P, 3, 3)
+        disp_k = np.einsum("pij,vj->pvi", q - eye, centres)  # (Q_kl - I) c, (P, V, 3)
+        disp_l = np.einsum("pji,vj->pvi", q, centres) - centres  # (Q_lk - I) c
+        full: Float64[np.ndarray, "P V"] = np.linalg.norm(disp_k, axis=2)
+        d_k: Float64[np.ndarray, "P V"] = np.abs(np.sum(normal[kb] * disp_k, axis=2))
+        d_l: Float64[np.ndarray, "P V"] = np.abs(np.sum(normal[lb] * disp_l, axis=2))
         hk, hl = h[kb], h[lb]
+        d: Float64[np.ndarray, "P V"] = np.where(
+            hk,
+            np.where(planar[kb], d_k, full),
+            np.where(hl & planar[lb], d_l, full),
+        )
+        inf = d >= thresh
         num += np.sum(inf & hk & hl, axis=0)
         den += np.sum(inf & (hk | hl), axis=0)
         npairs += np.sum(inf, axis=0)
@@ -286,11 +363,13 @@ def compute_body_mask(
     w_of_pt = (pt_t_ns - t_start) // win_ns
     bounds = np.searchsorted(w_of_pt, np.arange(n_win + 1))
     flat_all = grid.index(pt_xyz)
-    hits: list[Int64[np.ndarray, " H"]] = []
+    hits: list[WindowHits] = []
     frees: list[Int64[np.ndarray, " F"]] = []
     for w in range(n_win):
         a, b = int(bounds[w]), int(bounds[w + 1])
-        hits.append(_window_hits(grid, flat_all[a:b], cfg.min_hits, ball))
+        hits.append(
+            _window_hits(grid, flat_all[a:b], pt_xyz[a:b], cfg.min_hits, ball, cfg.planar_ratio)
+        )
         frees.append(_window_free(grid, pt_xyz[a:b], cfg.min_hits))
 
     # Orientation of L at each window midpoint (eq:body-rot): R_{L0 Lk} = R_LB R_{B0 Bk} R_BL.

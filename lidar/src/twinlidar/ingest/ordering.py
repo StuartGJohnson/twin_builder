@@ -43,12 +43,14 @@ class CloudOrdering:
         increment_s: median positive step between returns (s).
         n_backward: backward steps found at packet boundaries.
         max_backward_s: largest backward step size (s, positive), 0 if none.
+        backward_sizes_s: every backward step size (s, positive), in cloud order.
         errors: human-readable violations; empty when the cloud is acceptable.
     """
 
     increment_s: float
     n_backward: int
     max_backward_s: float
+    backward_sizes_s: tuple[float, ...]
     errors: tuple[str, ...]
 
 
@@ -75,11 +77,11 @@ def check_cloud_ordering(
     """
     t = np.asarray(time_s, dtype=np.float64)
     if t.shape[0] < 2:
-        return CloudOrdering(0.0, 0, 0.0, ())
+        return CloudOrdering(0.0, 0, 0.0, (), ())
     d = np.diff(t)
     positive = d[d > 0.0]
     if positive.shape[0] == 0:
-        return CloudOrdering(0.0, 0, 0.0, ("no positive time step in cloud",))
+        return CloudOrdering(0.0, 0, 0.0, (), ("no positive time step in cloud",))
     inc = float(np.median(positive))
     q = d / inc
     regular = (np.abs(q - np.rint(q)) <= step_tolerance) & (np.rint(q) >= 1.0)
@@ -108,4 +110,5 @@ def check_cloud_ordering(
         )
     n_back = int(np.count_nonzero(backward))
     max_back = float(-d[cand[backward]].min()) if n_back else 0.0
-    return CloudOrdering(inc, n_back, max_back, tuple(errors))
+    sizes = tuple(float(x) for x in (-d[cand[backward]]).tolist())
+    return CloudOrdering(inc, n_back, max_back, sizes, tuple(errors))

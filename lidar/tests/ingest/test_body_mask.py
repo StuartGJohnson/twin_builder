@@ -34,8 +34,8 @@ def _rotation(t: Float64[np.ndarray, " N"], rotate: bool) -> Float64[np.ndarray,
     return yaw @ pitch @ roll
 
 
-def _position(t: Float64[np.ndarray, " N"]) -> Float64[np.ndarray, "N 3"]:
-    return np.c_[0.3 + 0.2 * np.cos(0.3 * t), -0.2 + 0.2 * np.sin(0.3 * t), 1.4 + 0 * t]
+def _position(t: Float64[np.ndarray, " N"], height_m: float) -> Float64[np.ndarray, "N 3"]:
+    return np.c_[0.3 + 0.2 * np.cos(0.3 * t), -0.2 + 0.2 * np.sin(0.3 * t), height_m + 0 * t]
 
 
 def _ray_box(
@@ -60,14 +60,16 @@ def _ray_sphere(d: np.ndarray, c: np.ndarray, r: float) -> np.ndarray:
     return np.where((disc >= 0) & (t > 0), t, np.inf)
 
 
-def _scene(seed: int, duration_s: float, rotate: bool, rate_hz: float = 30_000.0):
+def _scene(
+    seed: int, duration_s: float, rotate: bool, rate_hz: float = 30_000.0, height_m: float = 1.4
+):
     rng = np.random.default_rng(seed)
     n = int(duration_s * rate_hz)
     t_s = np.sort(rng.uniform(0, duration_s, n))
     d_l = rng.normal(size=(n, 3))
     d_l /= np.linalg.norm(d_l, axis=1, keepdims=True)
     r_wl = _rotation(t_s, rotate)
-    o_w = _position(t_s)
+    o_w = _position(t_s, height_m)
     d_w = np.einsum("nij,nj->ni", r_wl, d_l)
     world = _ray_box(o_w, d_w, ROOM_LO, ROOM_HI, inside=True)
     op = np.minimum(
@@ -101,35 +103,59 @@ def test_gyro_rotation_integration() -> None:
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("duration_s", [30.0, 45.0])
-def test_operator_masked(duration_s: float) -> None:
-    """>= 99% of operator returns labelled sensor-fixed (sec:eval-body criterion)."""
+@pytest.mark.parametrize(
+    ("duration_s", "height_m"),
+    [
+        (30.0, 1.4),
+        (45.0, 1.4),
+        pytest.param(
+            30.0,
+            0.75,
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason="spec issue: PCA normal error x in-plane yaw motion makes floor pairs "
+                "informative (eq:body-normal-motion); world 1.6% vs 0.2% (reported to owner)",
+            ),
+        ),
+    ],
+)
+def test_operator_masked_world_kept(duration_s: float, height_m: float) -> None:
+    """sec:eval-body label criteria: >= 99% of operator, <= 0.2% of world returns.
+
+    At 1.4 m the floor and ceiling are outside r_b = 1 m; at 0.75 m the floor is
+    inside it and only eq:body-normal-motion keeps it unmasked under yaw.
+    """
     cfg = load_ingest_config().body_mask
-    pt_t, xyz, is_op, imu_t, gyro, bias = _scene(0, duration_s, rotate=True)
+    pt_t, xyz, is_op, imu_t, gyro, bias = _scene(0, duration_s, rotate=True, height_m=height_m)
     mask = compute_body_mask(pt_t, xyz, imu_t, gyro, bias, np.eye(3), cfg)
     op_rate = float(np.mean(mask.point_flag[is_op]))
+    world_rate = float(np.mean(mask.point_flag[~is_op]))
     assert op_rate >= 0.99, op_rate
+    assert world_rate <= 0.002, world_rate
     assert not mask.chunk_inherited.any()
 
 
-@pytest.mark.slow
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Spec issue (reported 2026-12-13): with yaw-dominated rotation, the floor and "
-        "ceiling inside r_b map onto themselves in L, so the rotation-only test of "
-        "sec:body-mask labels them sensor-fixed (~1.4% of world returns here, all at "
-        "1.4-1.8 m). Awaiting a spec decision; strict so a fix is noticed."
-    ),
-)
-@pytest.mark.parametrize("duration_s", [30.0, 45.0])
-def test_world_kept(duration_s: float) -> None:
-    """<= 0.2% of world returns labelled sensor-fixed (sec:eval-body criterion)."""
+def test_floor_under_yaw_not_informative() -> None:
+    """eq:body-normal-motion: a floor voxel under pure yaw has d = 0, a tilt moves it."""
+    from twinlidar.ingest.body_mask import (
+        VoxelGrid,
+        WindowHits,
+        _chunk_mask,  # pyright: ignore[reportPrivateUsage]
+    )
+
     cfg = load_ingest_config().body_mask
-    pt_t, xyz, is_op, imu_t, gyro, bias = _scene(0, duration_s, rotate=True)
-    mask = compute_body_mask(pt_t, xyz, imu_t, gyro, bias, np.eye(3), cfg)
-    world_rate = float(np.mean(mask.point_flag[~is_op]))
-    assert world_rate <= 0.002, world_rate
+    grid = VoxelGrid.make(cfg.voxel_m, cfg.radius_m)
+    v = grid.index(np.array([[0.3, 0.2, -0.8]]))
+    up = np.array([[0.0, 0.0, 1.0]])
+    hit = WindowHits(v, up, np.array([True]))
+    k = 30
+    yaw = so3_exp(np.c_[np.zeros(k), np.zeros(k), np.linspace(0, 6.0, k)])
+    # Hit in every window: sensor-fixed-like if every pair were informative.
+    masked, _ = _chunk_mask([hit] * k, [np.zeros(0, np.int64)] * k, yaw, grid, cfg)
+    assert masked.shape[0] == 0  # pure yaw: no informative pairs for the floor
+    tilt = so3_exp(np.c_[0.5 * np.sin(np.arange(k)), np.zeros(k), np.linspace(0, 6.0, k)])
+    masked, _ = _chunk_mask([hit] * k, [np.zeros(0, np.int64)] * k, tilt, grid, cfg)
+    assert masked.shape[0] == 1  # same hits with tilt: informative and consistent -> masked
 
 
 def test_no_rotation_inherits_empty_mask() -> None:

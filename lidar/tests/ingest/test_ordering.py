@@ -26,6 +26,7 @@ def test_boundary_overlaps_are_tolerated() -> None:
         assert abs(res.increment_s - INC) < 1e-8
         d = np.diff(t.astype(np.float64))
         assert res.n_backward == int(np.count_nonzero(d < 0))
+        np.testing.assert_allclose(sorted(res.backward_sizes_s), sorted(-d[d < 0]))
 
 
 def test_large_boundary_step_is_an_error() -> None:
