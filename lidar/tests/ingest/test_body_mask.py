@@ -316,3 +316,26 @@ def test_patch_join_counts_differing_fit_kinds_as_failures() -> None:
     assert not _joins_patch(0, 1, hit, kind, axis, centre, cos_max, 0.05)
     kind[1:3, 1] = FIT_SURFACE  # now coplanar in 3 of 6 windows: joins
     assert _joins_patch(0, 1, hit, kind, axis, centre, cos_max, 0.05)
+
+
+@pytest.mark.slow
+def test_point_labels_follow_nearest_chunk() -> None:
+    """Every point is labelled by the chunk whose centre is nearest in time (sliced labelling).
+
+    Reference: the direct rule, one chunk test per point, on a multi-chunk scene.
+    """
+    cfg = load_ingest_config().body_mask
+    sc = S.render("dome_up", 1.2, seed=3, duration_s=95.0, rate_hz=20_000.0)
+    mask = compute_body_mask(sc.pt_t_ns, sc.xyz, sc.imu_t_ns, sc.gyro, sc.gyro_bias, np.eye(3), cfg)
+    n_chunks = int(mask.chunk_t0_ns.shape[0])
+    assert n_chunks >= 3
+    centres = (mask.chunk_t0_ns + mask.chunk_t1_ns) // 2
+    chunk = np.argmin(np.abs(sc.pt_t_ns[:, None] - centres[None, :]), axis=1)
+    vox = mask.grid.index(sc.xyz)
+    expected = np.zeros(sc.pt_t_ns.shape[0], dtype=bool)
+    for c in range(n_chunks):
+        sel = (chunk == c) & (vox >= 0)
+        m = mask.voxels[mask.chunk_offsets[c] : mask.chunk_offsets[c + 1]]
+        expected[sel] = np.isin(vox[sel], m)
+    assert expected.any()
+    np.testing.assert_array_equal(mask.point_flag, expected)

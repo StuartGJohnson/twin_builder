@@ -653,12 +653,18 @@ def compute_body_mask(
     # Label points by the chunk whose centre is nearest in time.
     centres_t = (np.array(t0s, dtype=np.int64) + np.array(t1s, dtype=np.int64)) // 2
     mids = (centres_t[:-1] + centres_t[1:]) // 2
-    chunk_of_pt = np.searchsorted(mids, pt_t_ns, side="right")
+    # Times are sorted, so each chunk's points are one contiguous slice: every point
+    # is labelled once (a full scan per chunk would be quadratic in duration).
+    bounds = np.searchsorted(pt_t_ns, mids, side="left")
+    starts = np.r_[0, bounds].astype(np.int64)
+    stops = np.r_[bounds, n].astype(np.int64)
     flag = np.zeros(n, dtype=bool)
     for c, mask in enumerate(masks):
-        sel = (chunk_of_pt == c) & (flat_all >= 0)
-        if mask.shape[0]:
-            flag[sel] = np.isin(flat_all[sel], mask, assume_unique=False)
+        if mask.shape[0] == 0:
+            continue
+        a, b = int(starts[c]), int(stops[c])
+        v = flat_all[a:b]
+        flag[a:b] = (v >= 0) & np.isin(v, mask)
     offsets = np.r_[0, np.cumsum([m.shape[0] for m in masks])].astype(np.int64)
     voxels = np.concatenate(masks).astype(np.int32) if masks else np.zeros(0, dtype=np.int32)
     return BodyMask(
