@@ -17,6 +17,22 @@ from jaxtyping import Float32, Float64, Int64
 T0_NS: int = 1_797_000_000_000_000_000  # a host epoch in late 2026
 H0_NS: int = 1_796_999_999_700_000_000  # hardware clock starts 0.3 s behind
 
+# L2 field of view in L, measured on the reference bag (spec Table 3.1, sec:synthetic).
+ELEV_MIN_DEG = -0.8
+ELEV_MAX_DEG = 89.4
+
+
+def fov_directions(rng: np.random.Generator, n: int) -> np.ndarray:
+    """Unit ray directions in L, uniform over the L2's field of view (shape (n, 3)).
+
+    Uniform in solid angle between the measured elevation limits; the real scan
+    pattern is not uniform (open item in sec:synthetic).
+    """
+    z = rng.uniform(np.sin(np.radians(ELEV_MIN_DEG)), np.sin(np.radians(ELEV_MAX_DEG)), n)
+    az = rng.uniform(0.0, 2.0 * np.pi, n)
+    rxy = np.sqrt(1.0 - z * z)
+    return np.c_[rxy * np.cos(az), rxy * np.sin(az), z]
+
 
 @dataclass(frozen=True)
 class SynthStreams:
@@ -118,8 +134,7 @@ def make_streams(
         true_pts.append(t_pts)
     counts = np.array([t.shape[0] for t in times], dtype=np.int64)
     p = int(counts.sum())
-    dirs = rng.normal(size=(p, 3))
-    dirs /= np.linalg.norm(dirs, axis=1, keepdims=True)
+    dirs = fov_directions(rng, p)
     rng_m = rng.uniform(0.5, 6.0, p)
     xyz = (dirs * rng_m[:, None]).astype(np.float32)
     return SynthStreams(
