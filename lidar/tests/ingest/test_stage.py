@@ -220,3 +220,18 @@ def test_point_health_measured_before_range_filter(tmp_path: Path) -> None:
     assert meta["counts"]["points_dropped_range"] > 0.4 * r.shape[0]
     assert "point_rate_low" not in meta["health_flags"]
     assert meta["rates"]["points"]["rate_ok"]
+
+
+def test_bag_metadata_hashed_in_provenance(tmp_path: Path) -> None:
+    """metadata.yaml tells rosbags how to read the bag, so provenance hashes it."""
+    from twinlidar.provenance import sha256_file
+
+    bag = tmp_path / "bag"
+    write_bag(bag, make_streams(seed=21, duration_s=2.0))
+    session = tmp_path / "session"
+    run_ingest(session, [bag], load_ingest_config())
+    prov = read_yaml(session / "ingest" / "provenance.yaml")
+    hashed = {i["path"]: i["sha256"] for i in prov["inputs"]}
+    meta = bag / "metadata.yaml"
+    assert hashed[str(meta.resolve())] == sha256_file(meta)
+    assert any(p.endswith(".mcap") for p in hashed)

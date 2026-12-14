@@ -161,8 +161,12 @@ def read_bag(path: Path, cloud_topic: str, imu_topic: str) -> RawBag:
                 c_recv.append(int(recv))
                 chunks.append(pts)
 
-    files = tuple(sorted(p for p in path.iterdir() if p.suffix in (".mcap", ".db3")))
-    suffixes = {p.suffix for p in files}
+    # Hashed into provenance: the data files and metadata.yaml, which rosbags reads
+    # to interpret them.
+    data = sorted(p for p in path.iterdir() if p.suffix in (".mcap", ".db3"))
+    meta = path / "metadata.yaml"
+    files = (*data, meta) if meta.is_file() else tuple(data)
+    suffixes = {p.suffix for p in data}
     storage = "mcap" if suffixes == {".mcap"} else "sqlite3" if suffixes == {".db3"} else "mixed"
     counts = np.array([c.shape[0] for c in chunks], dtype=np.int64)
     offsets = np.r_[0, np.cumsum(counts)].astype(np.int64)
