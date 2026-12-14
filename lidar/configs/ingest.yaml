@@ -40,14 +40,17 @@ imu_calibration:        # sec:imu-calib
   file: ""                     # accelerometer calibration YAML of this unit; "" = none (warning)
   min_pose_s: 5.0              # [I] shortest rest interval used as a calibration pose
   min_poses: 6                 # six unknowns (eq:acc-calib)
+  pose_norm_fraction: 0.2      # rest-pose closeness-to-g check, widened from 0.05
   max_residual_rms_m_s2: 0.02  # above this a full (non-diagonal) S_a is needed
 
 static_start:           # sec:static-start, eq:static-test
   window_s: 0.5
-  # Spec: about three times the RMS spread of a resting bag. Measured on
-  # 20261213_135323_test (0.5 s windows): gyro 0.030 rad/s, acc 0.34 m/s^2.
-  eps_gyro_rad_s: 0.09        # [M] spec placeholder 0.01
-  eps_acc_m_s2: 1.0           # [M] spec placeholder 0.05
+  n_subwindows: 5             # 0.1 s sub-windows; the test uses the spread of their means
+  # Spec: 3x the eq:static-test statistics of a resting bag of the same unit.
+  # Measured on 20261213_135323_test: gyro median 0.0123 (max 0.019) rad/s,
+  # acc median 0.0201 (max 0.042) m/s^2. Spec's rough estimate: 0.02 / 0.2.
+  eps_gyro_rad_s: 0.037       # [M]
+  eps_acc_m_s2: 0.06          # [M]
   max_norm_fraction: 0.05     # ||mean a| - g| < 0.05 g
   fallback_duration_s: 1.0
   gravity_m_s2: 9.80665
@@ -64,6 +67,7 @@ body_mask:              # sec:body-mask; [A] defaults
   max_free: 0.1         # f_max
   informative_factor: 3.0      # pair informative when d >= factor * s_b (eq:body-normal-motion)
   planar_ratio: 0.1            # PCA fit planar when lambda_0 < ratio * lambda_1
+  sigma_n_min_rad: 0.05        # floor of the normal's angular uncertainty (eq:body-normal-safe)
   inherit_fraction: 0.5        # [I] chunk inherits when fewer hit voxels than this reach P_min
   # Fixed rig mask M_0: axis-aligned boxes in the lidar frame, [xmin, ymin, zmin, xmax, ymax, zmax] (m).
   rig_boxes: []

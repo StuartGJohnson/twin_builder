@@ -134,11 +134,14 @@ class WindowHits:
         voxels: hit voxel indices (h_{v,k} = 1), sorted, shape (H,).
         normals: unit normal n_{v,k} (frame L) of the returns in v and its neighbours, (H, 3).
         planar: the fit is planar (lambda_0 < planar_ratio * lambda_1), shape (H,).
+        sigma_n: angular uncertainty of the normal (rad), max(sqrt(lambda_0/lambda_1),
+            sigma_n_min) (eq:body-normal-safe), shape (H,).
     """
 
     voxels: Int64[np.ndarray, " H"]
     normals: Float64[np.ndarray, "H 3"]
     planar: Bool[np.ndarray, " H"]
+    sigma_n: Float64[np.ndarray, " H"]
 
 
 def _neighbourhood_sum(
@@ -161,6 +164,7 @@ def _window_hits(
     min_hits: int,
     ball: Bool[np.ndarray, " G3"],
     planar_ratio: float,
+    sigma_n_min: float,
 ) -> WindowHits:
     """Hits h_{v,k}: >= min_hits returns in v or its 26 neighbours; plus normals n_{v,k}.
 
@@ -188,10 +192,14 @@ def _window_hits(
         evals, evecs = np.linalg.eigh(cov)
         normals = evecs[:, :, 0]
         planar = evals[:, 0] < planar_ratio * evals[:, 1]
+        lam0 = np.maximum(evals[:, 0], 0.0)
+        ratio = np.sqrt(lam0 / np.maximum(evals[:, 1], 1e-30))
+        sigma_n = np.maximum(ratio, sigma_n_min)  # eq:body-normal-safe
     else:
         normals = np.zeros((0, 3), dtype=np.float64)
         planar = np.zeros(0, dtype=np.bool_)
-    return WindowHits(hit, normals, planar)
+        sigma_n = np.zeros(0, dtype=np.float64)
+    return WindowHits(hit, normals, planar, sigma_n)
 
 
 def _window_free(
@@ -239,6 +247,26 @@ def _rig_voxels(
     return np.flatnonzero(inside).astype(np.int64)
 
 
+def _safe_normal_motion(
+    n: Float64[np.ndarray, "P V 3"],
+    sigma_n: Float64[np.ndarray, "P V"],
+    disp: Float64[np.ndarray, "P V 3"],
+) -> Float64[np.ndarray, "P V"]:
+    """Discounted normal-direction motion d^safe (eq:body-normal-safe).
+
+    Args:
+        n: unit normals n_{v,k} (frame L).
+        sigma_n: their angular uncertainty (rad).
+        disp: rotation-induced displacement (Q_kl - I) c_v (m, frame L).
+
+    Returns:
+        |n^T disp| - sigma_n |(I - n n^T) disp| (m); may be negative.
+    """
+    along = np.sum(n * disp, axis=2)
+    across = np.sqrt(np.maximum(np.sum(disp * disp, axis=2) - along * along, 0.0))
+    return np.abs(along) - sigma_n * across
+
+
 def _chunk_mask(
     hits: list[WindowHits],
     frees: list[Int64[np.ndarray, " F"]],
@@ -248,10 +276,12 @@ def _chunk_mask(
 ) -> tuple[Int64[np.ndarray, " M"], float]:
     """Masked voxels of one chunk before dilation (eq:body-score, eq:body-test).
 
-    Informative pairs use eq:body-normal-motion: with Q_kl = R_k^T R_l the rotation
-    in L between windows, d = |n_{v,k}^T (Q_kl - I) c_v| when the fit in window k
-    is planar, else |(Q_kl - I) c_v|. When v is hit only in window l, its normal
-    from l is used with Q_lk = Q_kl^T (the same test seen from the other window).
+    Informative pairs use eq:body-normal-motion discounted by eq:body-normal-safe:
+    with Q_kl = R_k^T R_l the rotation in L between windows, d is
+    |n^T (Q_kl - I) c_v| - sigma_n |(I - n n^T)(Q_kl - I) c_v| when the fit in
+    window k is planar, else |(Q_kl - I) c_v| (no normal, so no discount). When v
+    is hit only in window l, its normal from l is used with Q_lk = Q_kl^T (the
+    same test seen from the other window).
     When v is hit in neither window the pair cannot change S_v, and the point
     displacement is used for |P_v|.
 
@@ -272,11 +302,13 @@ def _chunk_mask(
     f = np.zeros((k, nv), dtype=bool)
     normal = np.zeros((k, nv, 3), dtype=np.float64)
     planar = np.zeros((k, nv), dtype=bool)
+    sigma = np.zeros((k, nv), dtype=np.float64)
     for i in range(k):
         pos_h = np.searchsorted(cand, hits[i].voxels)
         h[i, pos_h] = True
         normal[i, pos_h] = hits[i].normals
         planar[i, pos_h] = hits[i].planar
+        sigma[i, pos_h] = hits[i].sigma_n
         fi = frees[i]
         pos = np.searchsorted(cand, fi)
         ok = (pos < cand.shape[0]) & (cand[np.minimum(pos, cand.shape[0] - 1)] == fi)
@@ -296,8 +328,8 @@ def _chunk_mask(
         disp_k = np.einsum("pij,vj->pvi", q - eye, centres)  # (Q_kl - I) c, (P, V, 3)
         disp_l = np.einsum("pji,vj->pvi", q, centres) - centres  # (Q_lk - I) c
         full: Float64[np.ndarray, "P V"] = np.linalg.norm(disp_k, axis=2)
-        d_k: Float64[np.ndarray, "P V"] = np.abs(np.sum(normal[kb] * disp_k, axis=2))
-        d_l: Float64[np.ndarray, "P V"] = np.abs(np.sum(normal[lb] * disp_l, axis=2))
+        d_k = _safe_normal_motion(normal[kb], sigma[kb], disp_k)
+        d_l = _safe_normal_motion(normal[lb], sigma[lb], disp_l)
         hk, hl = h[kb], h[lb]
         d: Float64[np.ndarray, "P V"] = np.where(
             hk,
@@ -368,7 +400,15 @@ def compute_body_mask(
     for w in range(n_win):
         a, b = int(bounds[w]), int(bounds[w + 1])
         hits.append(
-            _window_hits(grid, flat_all[a:b], pt_xyz[a:b], cfg.min_hits, ball, cfg.planar_ratio)
+            _window_hits(
+                grid,
+                flat_all[a:b],
+                pt_xyz[a:b],
+                cfg.min_hits,
+                ball,
+                cfg.planar_ratio,
+                cfg.sigma_n_min_rad,
+            )
         )
         frees.append(_window_free(grid, pt_xyz[a:b], cfg.min_hits))
 

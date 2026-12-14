@@ -38,20 +38,22 @@ class StaticStart:
     r0: Float64[np.ndarray, "3 3"]
 
 
-def _window_spread(
-    x: Float64[np.ndarray, "N 3"], w: int
+def subwindow_spread(
+    x: Float64[np.ndarray, "N 3"], m: int, n_sub: int
 ) -> tuple[Float64[np.ndarray, " M"], Float64[np.ndarray, "M 3"]]:
-    """RMS of |x_j - mean| and the mean over every window of ``w`` consecutive samples.
+    """Statistic of eq:static-test for every sliding window of ``n_sub * m`` samples.
 
-    Uses cumulative sums: rms^2 = mean(|x|^2) - |mean(x)|^2. Returns arrays of
-    length N - w + 1 (window i covers samples i .. i + w - 1).
+    The window starting at sample i is split into ``n_sub`` sub-windows of ``m``
+    samples with means x_s; returns rms_s |x_s - x_mean| and the window mean x_mean.
+    Arrays have length N - n_sub * m + 1.
     """
     c1 = np.vstack([np.zeros((1, 3)), np.cumsum(x, axis=0)])
-    c2 = np.r_[0.0, np.cumsum(np.sum(x * x, axis=1))]
-    mean = (c1[w:] - c1[:-w]) / w
-    msq = (c2[w:] - c2[:-w]) / w
-    var = np.maximum(msq - np.sum(mean * mean, axis=1), 0.0)
-    return np.sqrt(var), mean
+    sub = (c1[m:] - c1[:-m]) / m  # mean of samples i .. i + m - 1
+    n_win = x.shape[0] - n_sub * m + 1
+    subs = np.stack([sub[j * m : j * m + n_win] for j in range(n_sub)], axis=0)  # (S, M, 3)
+    mean = subs.mean(axis=0)
+    rms = np.sqrt(np.mean(np.sum((subs - mean) ** 2, axis=2), axis=0))
+    return rms, mean
 
 
 def static_windows(
@@ -60,18 +62,20 @@ def static_windows(
     acc: Float64[np.ndarray, "N 3"],
     *,
     window_s: float,
+    n_subwindows: int,
     eps_gyro_rad_s: float,
     eps_acc_m_s2: float,
     gravity_m_s2: float,
     max_norm_fraction: float,
 ) -> tuple[int, Bool[np.ndarray, " M"]]:
-    """Which sliding windows pass eq:static-test.
+    """Which sliding windows pass eq:static-test (spread of sub-window means).
 
     Args:
         t_ns: IMU times (ns), sorted, shape (N,).
         gyro: angular velocity (rad/s, B), shape (N, 3).
         acc: specific force (m/s^2, B), shape (N, 3).
         window_s: window length (s).
+        n_subwindows: sub-windows per window (5 in the spec).
         eps_gyro_rad_s: epsilon_omega, bound on the RMS gyro spread.
         eps_acc_m_s2: epsilon_a, bound on the RMS accelerometer spread.
         gravity_m_s2: g.
@@ -84,11 +88,12 @@ def static_windows(
     if n < 2:
         return 1, np.zeros(0, dtype=np.bool_)
     dt = float(np.median(np.diff(t_ns))) * 1e-9
-    w = max(2, round(window_s / dt))
+    m = max(1, round(window_s / n_subwindows / dt))
+    w = m * n_subwindows
     if n < w:
         return w, np.zeros(0, dtype=np.bool_)
-    sg, _ = _window_spread(gyro, w)
-    sa, ma = _window_spread(acc, w)
+    sg, _ = subwindow_spread(gyro, m, n_subwindows)
+    sa, ma = subwindow_spread(acc, m, n_subwindows)
     norm_ok = np.abs(np.linalg.norm(ma, axis=1) - gravity_m_s2) < max_norm_fraction * gravity_m_s2
     return w, (sg < eps_gyro_rad_s) & (sa < eps_acc_m_s2) & norm_ok
 
@@ -99,6 +104,7 @@ def detect_static_start(
     acc: Float64[np.ndarray, "N 3"],
     *,
     window_s: float,
+    n_subwindows: int,
     eps_gyro_rad_s: float,
     eps_acc_m_s2: float,
     max_norm_fraction: float,
@@ -124,6 +130,7 @@ def detect_static_start(
         gyro,
         acc,
         window_s=window_s,
+        n_subwindows=n_subwindows,
         eps_gyro_rad_s=eps_gyro_rad_s,
         eps_acc_m_s2=eps_acc_m_s2,
         gravity_m_s2=gravity_m_s2,

@@ -19,6 +19,7 @@ def _detect(t: np.ndarray, gyro: np.ndarray, acc: np.ndarray) -> StaticStart:
         gyro,
         acc,
         window_s=ss.window_s,
+        n_subwindows=ss.n_subwindows,
         eps_gyro_rad_s=ss.eps_gyro_rad_s,
         eps_acc_m_s2=ss.eps_acc_m_s2,
         max_norm_fraction=ss.max_norm_fraction,
@@ -27,10 +28,21 @@ def _detect(t: np.ndarray, gyro: np.ndarray, acc: np.ndarray) -> StaticStart:
     )
 
 
+# White noise per axis chosen so the eq:static-test statistics match the reference
+# L2 at rest (gyro 0.012 rad/s, acc 0.020 m/s^2 with 0.1 s sub-windows). The real
+# accelerometer's per-sample spread is larger (0.34) but averages out faster than white.
+GYRO_NOISE = 0.035
+ACC_NOISE = 0.058
+
+
 def _imu(
-    n: int, seed: int, acc_scale: float = 1.0, gyro_noise: float = 0.017, acc_noise: float = 0.19
+    n: int,
+    seed: int,
+    acc_scale: float = 1.0,
+    gyro_noise: float = GYRO_NOISE,
+    acc_noise: float = ACC_NOISE,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """IMU at rest at 250 Hz, noise per axis like the reference L2 (RMS spread 0.03 / 0.33)."""
+    """IMU at rest at 250 Hz with noise matching the reference L2 (see above)."""
     rng = np.random.default_rng(seed)
     t = (np.arange(n) * 4_000_000).astype(np.int64)
     tilt = so3_exp(np.array([0.1, -0.2, 0.0]))  # R_WB
@@ -45,8 +57,7 @@ def test_static_start_found_at_l2_noise_levels() -> None:
     ss = _detect(t, gyro, acc)
     assert ss.found
     assert ss.t_start_ns == 0
-    # The interval may run into a slow motion onset by part of a window: with
-    # eps_omega at 3x the L2's noise, the first ~30 ms of a ramp still pass.
+    # The interval may run into the motion onset by part of a sub-window.
     assert t[400] - 1 <= ss.t_end_ns <= t[425]
     np.testing.assert_allclose(ss.gyro_bias, GYRO_BIAS, atol=6e-3)
     up = ss.r0 @ ss.mean_acc
@@ -69,7 +80,9 @@ def test_uncalibrated_scale_detected_and_bias_initialised() -> None:
 
 def test_static_start_later_in_recording() -> None:
     t, gyro, acc = _imu(1000, 2)
-    gyro[:100] += 0.5 * np.sin(np.arange(100) * 0.3)[:, None]  # shaking for 0.4 s, then still
+    # Moving (2 Hz, 0.5 rad/s) for 0.4 s, then still. Vibration well above 10 Hz would
+    # average out within the 0.1 s sub-windows of eq:static-test and count as rest.
+    gyro[:100] += 0.5 * np.sin(2 * np.pi * 2.0 * t[:100] * 1e-9)[:, None]
     ss = _detect(t, gyro, acc)
     assert ss.found
     assert t[90] <= ss.t_start_ns <= t[110]
@@ -87,4 +100,20 @@ def test_wrong_units_rejected_by_norm_check() -> None:
     """Readings in g (|a| ~ 1) fail the sanity check |  |a_mean| - g | < 0.05 g."""
     t, gyro, acc = _imu(1000, 4, acc_noise=0.01)
     ss = _detect(t, gyro, acc / G)
+    assert not ss.found
+
+
+def test_slow_sway_rejected() -> None:
+    """Slow motion buried in L2-sized per-sample noise is not static (sec:static-start).
+
+    A 2 Hz sway of 0.1 rad/s amplitude with 0.1 m/s^2 of acceleration has a per-sample
+    gyro spread of ~0.08 rad/s, which a per-sample test with eps set above the L2's
+    0.03 rad/s noise would pass; its 0.1 s sub-window means differ by far more than noise.
+    (A sway much slower than the window is indistinguishable from rest plus bias.)
+    """
+    t, gyro, acc = _imu(1000, 5)
+    ts = t * 1e-9
+    gyro += 0.1 * np.sin(2 * np.pi * 2.0 * ts)[:, None] * np.array([1.0, 0.3, 0.0])
+    acc += 0.1 * np.sin(2 * np.pi * 2.0 * ts)[:, None] * np.array([0.0, 1.0, 0.0])
+    ss = _detect(t, gyro, acc)
     assert not ss.found

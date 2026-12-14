@@ -72,18 +72,21 @@ def test_file_roundtrip(tmp_path: Path) -> None:
 def _calibration_stream(
     seed: int, still_s: float = 6.0, move_s: float = 2.0
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """IMU at 250 Hz: rest in each pose for still_s, rotating between poses for move_s."""
+    """IMU at 250 Hz: rest in each pose for still_s, rotating between poses for move_s.
+
+    Rest noise matches the reference L2's eq:static-test statistics (see test_static_start).
+    """
     rng = np.random.default_rng(seed)
     dirs = _pose_dirs()
     n_still, n_move = int(still_s * 250), int(move_s * 250)
     gyro: list[np.ndarray] = []
     acc: list[np.ndarray] = []
     for i, d in enumerate(dirs):
-        gyro.append(rng.normal(0, 0.017, (n_still, 3)))
-        acc.append(_readings(d[None, :]) + rng.normal(0, 0.19, (n_still, 3)))
+        gyro.append(rng.normal(0, 0.035, (n_still, 3)))
+        acc.append(_readings(d[None, :]) + rng.normal(0, 0.058, (n_still, 3)))
         if i + 1 < len(dirs):
             w = 0.8 * np.sin(np.linspace(0, np.pi, n_move))[:, None] * np.array([1.0, 0.5, 0.2])
-            gyro.append(w + rng.normal(0, 0.017, (n_move, 3)))
+            gyro.append(w + rng.normal(0, 0.035, (n_move, 3)))
             mid = so3_exp(np.array([0.3, 0.2, 0.0])) @ d
             acc.append(_readings(mid[None, :]) + rng.normal(0, 1.5, (n_move, 3)))
     g = np.vstack(gyro)
@@ -101,9 +104,10 @@ def test_rest_pose_means_finds_every_pose() -> None:
         g,
         a,
         window_s=ss.window_s,
+        n_subwindows=ss.n_subwindows,
         eps_gyro_rad_s=ss.eps_gyro_rad_s,
         eps_acc_m_s2=ss.eps_acc_m_s2,
-        max_norm_fraction=0.2,
+        max_norm_fraction=cfg.imu_calibration.pose_norm_fraction,
         gravity_m_s2=G,
         min_pose_s=cfg.imu_calibration.min_pose_s,
     )

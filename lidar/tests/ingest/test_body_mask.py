@@ -113,8 +113,10 @@ def test_gyro_rotation_integration() -> None:
             0.75,
             marks=pytest.mark.xfail(
                 strict=True,
-                reason="spec issue: PCA normal error x in-plane yaw motion makes floor pairs "
-                "informative (eq:body-normal-motion); world 1.6% vs 0.2% (reported to owner)",
+                reason="spec issue: with eq:body-normal-safe still 1.6% world vs 0.2%. Floor "
+                "fits fail lambda0 < 0.1 lambda1 in ~45% of windows and those pairs use the "
+                "undiscounted full displacement; pairs hitting v in neither window count to "
+                "P_min (reported to owner)",
             ),
         ),
     ],
@@ -147,7 +149,7 @@ def test_floor_under_yaw_not_informative() -> None:
     grid = VoxelGrid.make(cfg.voxel_m, cfg.radius_m)
     v = grid.index(np.array([[0.3, 0.2, -0.8]]))
     up = np.array([[0.0, 0.0, 1.0]])
-    hit = WindowHits(v, up, np.array([True]))
+    hit = WindowHits(v, up, np.array([True]), np.array([cfg.sigma_n_min_rad]))
     k = 30
     yaw = so3_exp(np.c_[np.zeros(k), np.zeros(k), np.linspace(0, 6.0, k)])
     # Hit in every window: sensor-fixed-like if every pair were informative.

@@ -236,6 +236,7 @@ def run_ingest(session_dir: Path, bag_dirs: list[Path], cfg: IngestConfig) -> In
         gyro,
         acc,
         window_s=ss.window_s,
+        n_subwindows=ss.n_subwindows,
         eps_gyro_rad_s=ss.eps_gyro_rad_s,
         eps_acc_m_s2=ss.eps_acc_m_s2,
         max_norm_fraction=ss.max_norm_fraction,
@@ -452,10 +453,10 @@ def run_imu_calibration(bag_dir: Path, cfg: IngestConfig, serial: str) -> AccCal
         raw.imu.gyro[order],
         raw.imu.acc[order],
         window_s=ss.window_s,
+        n_subwindows=ss.n_subwindows,
         eps_gyro_rad_s=ss.eps_gyro_rad_s,
         eps_acc_m_s2=ss.eps_acc_m_s2,
-        # The calibration is what corrects |a|; accept any norm within 20% of g here.
-        max_norm_fraction=max(ss.max_norm_fraction, 0.2),
+        max_norm_fraction=ic.pose_norm_fraction,  # sec:imu-calib: widened to 20%
         gravity_m_s2=ss.gravity_m_s2,
         min_pose_s=ic.min_pose_s,
     )

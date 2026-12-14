@@ -111,6 +111,7 @@ def rest_pose_means(
     acc: Float64[np.ndarray, "N 3"],
     *,
     window_s: float,
+    n_subwindows: int,
     eps_gyro_rad_s: float,
     eps_acc_m_s2: float,
     max_norm_fraction: float,
@@ -119,7 +120,8 @@ def rest_pose_means(
 ) -> Float64[np.ndarray, "J 3"]:
     """Mean raw accelerometer reading of every rest interval of at least ``min_pose_s``.
 
-    Rest intervals are runs of windows passing eq:static-test.
+    Rest intervals are runs of windows passing eq:static-test, with the
+    closeness-to-g check widened (sec:imu-calib: 20%).
 
     Args:
         t_ns: IMU times (ns, host clock), sorted, shape (N,).
@@ -134,6 +136,7 @@ def rest_pose_means(
         gyro,
         acc,
         window_s=window_s,
+        n_subwindows=n_subwindows,
         eps_gyro_rad_s=eps_gyro_rad_s,
         eps_acc_m_s2=eps_acc_m_s2,
         gravity_m_s2=gravity_m_s2,

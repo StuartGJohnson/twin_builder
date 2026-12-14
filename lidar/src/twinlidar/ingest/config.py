@@ -58,12 +58,14 @@ class ImuCalibrationConfig:
     file: str
     min_pose_s: float
     min_poses: int
+    pose_norm_fraction: float
     max_residual_rms_m_s2: float
 
 
 @dataclass(frozen=True)
 class StaticStartConfig:
     window_s: float
+    n_subwindows: int
     eps_gyro_rad_s: float
     eps_acc_m_s2: float
     max_norm_fraction: float
@@ -84,6 +86,7 @@ class BodyMaskConfig:
     max_free: float
     informative_factor: float
     planar_ratio: float
+    sigma_n_min_rad: float
     inherit_fraction: float
     rig_boxes: tuple[tuple[float, float, float, float, float, float], ...]
 
