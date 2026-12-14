@@ -14,6 +14,10 @@ from jaxtyping import Bool, Float64, Int64
 from twinlidar.conventions import rotation_between
 
 
+class StaticStartError(ValueError):
+    """The start interval gives no usable gravity direction (zero or non-finite mean)."""
+
+
 @dataclass(frozen=True)
 class StaticStart:
     """Result of sec:static-start.
@@ -131,6 +135,10 @@ def detect_static_start(
 
     Returns:
         The static-start record.
+
+    Raises:
+        StaticStartError: the interval's mean acceleration is zero or non-finite,
+            so neither gravity nor R_0 can be estimated.
     """
     w, ok = static_windows(
         t_ns,
@@ -160,6 +168,11 @@ def detect_static_start(
     bg = gyro[s:e].mean(axis=0)
     ma = acc[s:e].mean(axis=0)
     norm = float(np.linalg.norm(ma))
+    if not np.isfinite(norm) or norm <= 0.0:
+        raise StaticStartError(
+            f"mean acceleration over the start interval is {ma.tolist()} m/s^2: "
+            "no gravity direction (is the accelerometer stream all zeros?)"
+        )
     ba = ma - gravity_m_s2 * ma / norm
     r0 = rotation_between(ma, np.array([0.0, 0.0, 1.0]))
     return StaticStart(found, int(t_ns[s]), int(t_ns[e - 1]), bg, ba, ma, r0)

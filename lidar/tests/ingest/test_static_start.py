@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from twinlidar.conventions import so3_exp
 from twinlidar.ingest.config import load_ingest_config
-from twinlidar.ingest.static_start import StaticStart, detect_static_start
+from twinlidar.ingest.static_start import StaticStart, StaticStartError, detect_static_start
 
 G = 9.80665
 GYRO_BIAS = np.array([0.003, -0.002, 0.006])
@@ -128,3 +129,13 @@ def test_window_across_imu_gap_rejected() -> None:
     acc = np.array([0.0, 0.0, G]) + rng.normal(0, ACC_NOISE, (150, 3))
     ss = _detect(t.astype(np.int64), gyro, acc)
     assert not ss.found
+
+
+def test_zero_acceleration_stream_rejected() -> None:
+    """An all-zero accelerometer fails the static test and must not yield NaN biases."""
+    n = 2500
+    t = 1_797_000_000_000_000_000 + np.arange(n, dtype=np.int64) * 4_000_000
+    gyro = np.zeros((n, 3))
+    acc = np.zeros((n, 3))
+    with pytest.raises(StaticStartError, match="no gravity direction"):
+        _detect(t, gyro, acc)
