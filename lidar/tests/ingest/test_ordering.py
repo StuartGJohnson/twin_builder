@@ -12,7 +12,7 @@ from .synth import packet_times
 
 def _check(t: np.ndarray) -> CloudOrdering:
     return check_cloud_ordering(
-        t, max_backward_s=5e-4, packet_size=300, max_dropped_per_packet=40, step_tolerance=0.05
+        t, max_backward_s=5e-4, packet_size=300, boundary_slot_tolerance=40, step_tolerance=0.05
     )
 
 
@@ -61,7 +61,7 @@ def test_non_finite_time_rejected(value: float, where: int) -> None:
     t = np.arange(600) * 1.5625e-5
     t[where] = value
     res = check_cloud_ordering(
-        t, max_backward_s=5e-4, packet_size=300, max_dropped_per_packet=40, step_tolerance=0.05
+        t, max_backward_s=5e-4, packet_size=300, boundary_slot_tolerance=40, step_tolerance=0.05
     )
     assert res.errors
     assert "non-finite" in res.errors[0]
@@ -74,3 +74,28 @@ def test_repeated_time_inside_packet_is_an_error() -> None:
     t[150] = t[149]  # mid-packet repeat
     res = _check(t.astype(np.float64))
     assert any("repeated time inside a packet" in e for e in res.errors)
+
+
+def test_hidden_boundary_does_not_widen_tolerance() -> None:
+    """A backward step 70 returns before a packet ends is inside the packet.
+
+    The previous packet's boundary step looks regular, so the run spans two
+    packets (530 slots); a tolerance growing with the packets (2 x 40) accepted it.
+    """
+    t = np.arange(18 * 300, dtype=np.float64) * INC  # boundaries all look regular
+    t[900:] += 0.5 * INC  # one visible (irregular) boundary, after return 899
+    t[1430:] -= 2e-5  # backward step after return 1429: 530 returns into the run
+    res = _check(t.astype(np.float64))
+    assert any("inside a packet" in e for e in res.errors)
+
+
+def test_boundary_hidden_run_with_missing_returns_passes() -> None:
+    """Two packets in one run, 35 returns missing in total: the closing step is a boundary."""
+    t = np.arange(18 * 300, dtype=np.float64) * INC
+    t[900:] += 0.5 * INC  # visible boundary after return 899
+    keep = np.ones(t.shape[0], dtype=bool)
+    keep[1465:1500] = False  # 35 returns missing at the end of the second packet
+    t[1500:] -= 4e-4  # 400 us overlap: backward step at the next boundary
+    res = _check(t[keep])
+    assert res.errors == ()
+    assert res.n_backward == 1

@@ -11,13 +11,15 @@ Packet boundaries are not marked in the cloud, so they are inferred:
 * a step is *regular* when it is a whole multiple (>= 1) of the cloud's median
   positive step, within ``step_tolerance`` of that increment; every other step is
   a boundary candidate;
-* the run of returns since the previous candidate (or the cloud start) has length
-  L. A boundary ends a whole number m of packets less the returns dropped from
-  them (m > 1 when a boundary step happens to look regular), so with
-  m = ceil(L / packet_size), m (packet_size - max_dropped_per_packet) <= L.
-  (On the reference bag, all 2110 irregular steps satisfied this with at most
-  35 dropped returns per packet.) For runs of many packets the test loosens; a
-  backward step mid-packet after several unmarked boundaries can pass.
+* the run since the previous candidate (or the cloud start) spans S time slots,
+  S = round((t_j - t_start) / increment) + 1: a dropped return still uses its
+  slot, so S counts packet positions, not returns. A boundary ends a whole
+  number m >= 1 of packets (m > 1 when a boundary step happens to look
+  regular): with m = max(1, round(S / packet_size)), the step is at a boundary
+  when |S - m packet_size| <= boundary_slot_tolerance. The window is the same
+  for every m, so a run hiding boundaries does not loosen it. (Reference bag:
+  2110 irregular steps, 186 runs hiding one or two boundaries, every boundary
+  within -35..+14 slots.)
 
 A backward step is at a packet boundary when its run length passes that test,
 and inside a packet otherwise.
@@ -59,7 +61,7 @@ def check_cloud_ordering(
     *,
     max_backward_s: float,
     packet_size: int,
-    max_dropped_per_packet: int,
+    boundary_slot_tolerance: int,
     step_tolerance: float,
 ) -> CloudOrdering:
     """Check one cloud's per-point ``time`` field (s, hardware scale, relative to its stamp).
@@ -68,7 +70,8 @@ def check_cloud_ordering(
         time_s: the PointCloud2 ``time`` field in message order, shape (N,).
         max_backward_s: largest tolerated backward step at a packet boundary (s).
         packet_size: returns per packet (300 for the L2).
-        max_dropped_per_packet: tolerance on run lengths at packet boundaries.
+        boundary_slot_tolerance: slots by which a run ending at a packet boundary
+            may differ from a whole number of packets.
         step_tolerance: allowed deviation of a regular step from a whole number of
             increments, as a fraction of the increment.
 
@@ -93,8 +96,9 @@ def check_cloud_ordering(
     cand = np.flatnonzero(~regular)  # step index j: between point j and j+1
     run_start = np.r_[0, cand[:-1] + 1]
     run_len = cand + 1 - run_start  # returns from the previous boundary to point j
-    m = -(-run_len // packet_size)  # ceil
-    at_boundary = run_len >= m * (packet_size - max_dropped_per_packet)
+    slots = np.rint((t[cand] - t[run_start]) / inc).astype(np.int64) + 1
+    m = np.maximum(1, np.rint(slots / packet_size)).astype(np.int64)
+    at_boundary = np.abs(slots - m * packet_size) <= boundary_slot_tolerance
 
     backward = d[cand] < 0.0
     errors: list[str] = []

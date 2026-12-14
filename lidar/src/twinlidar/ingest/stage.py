@@ -139,7 +139,7 @@ def ingest_raw_bag(raw: RawBag, cfg: IngestConfig) -> IngestedBag:
             clouds.time_s[offs[c] : offs[c + 1]],
             max_backward_s=oc.max_backward_s,
             packet_size=oc.packet_size,
-            max_dropped_per_packet=oc.max_dropped_per_packet,
+            boundary_slot_tolerance=oc.boundary_slot_tolerance,
             step_tolerance=oc.step_tolerance,
         )
         ordering.append(o)

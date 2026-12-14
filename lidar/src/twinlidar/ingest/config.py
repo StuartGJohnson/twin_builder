@@ -47,7 +47,7 @@ class ClockConfig:
 class OrderingConfig:
     max_backward_s: float
     packet_size: int
-    max_dropped_per_packet: int
+    boundary_slot_tolerance: int
     step_tolerance: float
 
 
