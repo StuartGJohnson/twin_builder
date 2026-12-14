@@ -162,3 +162,24 @@ def test_scattered_imu_glitches_dropped_exactly(tmp_path: Path) -> None:
     assert len(meta["clock"][0]["pieces"]) == 1
     assert meta["clock_unassigned"] == {"imu": 5, "clouds": 0}
     assert "clock_unassigned_messages" in meta["health_flags"]  # 0.5 % > 0.1 %
+
+
+def test_bag_with_every_cloud_unassigned_does_not_abort_session(tmp_path: Path) -> None:
+    """One bag's clouds all fit no clock piece: they are counted, the session still ingests."""
+    good = make_streams(seed=17, duration_s=4.0)
+    bad = make_streams(seed=18, duration_s=4.0)
+    shift = 10 * 10**9  # the second bag is recorded 10 s later
+    bad = replace(
+        bad,
+        imu_recv_ns=bad.imu_recv_ns + shift,
+        cloud_recv_ns=bad.cloud_recv_ns + shift,
+        cloud_stamp_ns=bad.cloud_stamp_ns + 3_000 * 10**9,  # every cloud stamp corrupt
+    )
+    write_bag(tmp_path / "good", good)
+    write_bag(tmp_path / "bad", bad)
+    session = tmp_path / "session"
+    run_ingest(session, [tmp_path / "good", tmp_path / "bad"], load_ingest_config())
+    meta = read_yaml(session / "ingest" / "meta.yaml")
+    assert meta["clock_unassigned"] == {"imu": 0, "clouds": bad.cloud_stamp_ns.shape[0]}
+    assert "clock_unassigned_messages" in meta["health_flags"]
+    assert meta["clock"][1]["cloud_residuals"]["count"] == 0

@@ -333,8 +333,12 @@ def envelope_stats(
     (residual ~0) in every busy window; a drifting scale lifts some windows.
     A trailing window covering less than half of ``probe_ns`` is left out of the
     probe (unless it is the only one): a few late final messages alone in it would
-    otherwise read as drift.
+    otherwise read as drift. An empty stream (every message dropped as fitting
+    no clock piece) gives count 0 and NaN statistics.
     """
+    if r.shape[0] == 0:
+        nan = float("nan")
+        return EnvelopeStats(0, nan, nan, nan, nan, nan)
     resid = (r - mapped).astype(np.float64) * 1e-9
     r0 = int(r.min())
     bins = (r - r0) // probe_ns
