@@ -107,6 +107,14 @@ def check_cloud_ordering(
             f"backward step of {-d[j] * 1e6:.1f} us inside a packet "
             f"(after return {j}, {length} returns since the previous boundary)"
         )
+    # sec:point-time, Ordering: within a packet times strictly increase, so a zero
+    # step is an error there; at a boundary it is a tolerated (zero) overlap.
+    zero = (d[cand] == 0.0) & ~at_boundary
+    for j, length in zip(cand[zero].tolist(), run_len[zero].tolist(), strict=True):
+        errors.append(
+            f"repeated time inside a packet (after return {j}, {length} returns since "
+            "the previous boundary)"
+        )
     big = backward & (-d[cand] > max_backward_s)
     for j in cand[big].tolist():
         errors.append(

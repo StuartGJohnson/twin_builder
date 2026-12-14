@@ -65,3 +65,12 @@ def test_non_finite_time_rejected(value: float, where: int) -> None:
     )
     assert res.errors
     assert "non-finite" in res.errors[0]
+
+
+def test_repeated_time_inside_packet_is_an_error() -> None:
+    """sec:point-time: within a packet times strictly increase; an equal step is an error."""
+    rng = np.random.default_rng(4)
+    t = packet_times(rng, 18, INC, max_drop=0, max_overlap_s=0.0)
+    t[150] = t[149]  # mid-packet repeat
+    res = _check(t.astype(np.float64))
+    assert any("repeated time inside a packet" in e for e in res.errors)
