@@ -339,3 +339,47 @@ def test_point_labels_follow_nearest_chunk() -> None:
         expected[sel] = np.isin(vox[sel], m)
     assert expected.any()
     np.testing.assert_array_equal(mask.point_flag, expected)
+
+
+def test_boundary_guard_spreads_across_sparse_hole() -> None:
+    """sec:body-mask: a carried fit bridges a sparse hole; an object just off the plane stays.
+
+    A floor row z = -0.9 from the ball edge inwards: two voxels with fits, a hole of
+    two voxels without one, two more with fits. Next to the hole, a no-fit object
+    whose returns sit 7 cm above the floor (s_b = 5 cm).
+    """
+    from twinlidar.ingest.body_mask import (
+        FIT_NONE,
+        FIT_SURFACE,
+        VoxelGrid,
+        WindowHits,
+        _boundary_guard,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    cfg = load_ingest_config().body_mask
+    grid = VoxelGrid.make(cfg.voxel_m, cfg.radius_m)
+    floor_x = [0.375, 0.325, 0.275, 0.225, 0.175, 0.125]
+    hole_x = {0.275, 0.225}
+    pts = np.array([[x, 0.025, -0.9] for x in floor_x] + [[0.225, 0.075, -0.83]])
+    vox = grid.index(pts)
+    assert np.unique(vox).shape[0] == pts.shape[0]
+    g = grid.size
+    ijk = np.stack(np.unravel_index(vox, (g, g, g)), axis=1)
+    hole_ijk = ijk[floor_x.index(0.225)]
+    assert np.max(np.abs(ijk[-1] - hole_ijk)) == 1  # the object touches the hole
+    order = np.argsort(vox)
+    vox, pts = vox[order], pts[order]
+    n = int(vox.shape[0])
+    on_floor = np.isclose(pts[:, 2], -0.9)
+    in_hole = on_floor & np.isin(np.round(pts[:, 0], 3), sorted(hole_x))
+    kind = np.where(on_floor & ~in_hole, FIT_SURFACE, FIT_NONE).astype(np.int8)
+    centre = pts.copy()  # fit centres and no-fit centroids: the returns' mean
+    wh = WindowHits(vox, kind, np.tile([0.0, 0.0, 1.0], (n, 1)), np.full(n, 0.05), centre)
+    rng = np.random.default_rng(2)
+    xy = rng.uniform(-1.0, 1.0, (4000, 2))
+    plane = np.c_[xy, np.full(4000, -0.9) + rng.normal(0, 0.005, 4000)]
+    r = np.linalg.norm(plane, axis=1)
+    shell = plane[(r > cfg.radius_m) & (r <= cfg.radius_m + cfg.guard_shell_m)]
+    kept = _boundary_guard(vox, [wh] * 6, [shell] * 6, grid, cfg)
+    obj = grid.index(np.array([[0.225, 0.075, -0.83]]))
+    assert kept.tolist() == obj.tolist()  # the whole floor row is vetoed, the object kept

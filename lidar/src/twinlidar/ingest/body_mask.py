@@ -427,10 +427,10 @@ def _joins_patch(
     or line), and must hold in at least half of the windows in which both voxels
     have fits. A window where the fits differ in kind counts as a failure.
 
-    If u has no fit in any window where i has one, the spec gives no fit to
-    compare; u then joins when the centroid of its returns lies within s_b of i's
-    plane or line in at least half of the windows where both are hit and i has a
-    fit (sec:body-mask: a voxel without a fit can be removed by the spreading).
+    A voxel without a fit (none in any window where i has one) joins when the
+    centroid of its returns lies within s_b of i's plane or line in at least half
+    of the windows where both are hit and i has a fit; the caller then lets it
+    carry i's fit (``_carries_fit``).
     """
     base = hit[:, i] & hit[:, u] & (kind[:, i] != FIT_NONE)
     both_fit = base & (kind[:, u] != FIT_NONE)
@@ -452,6 +452,17 @@ def _joins_patch(
     return int(np.count_nonzero(off <= s_b)) >= 0.5 * n_no_fit
 
 
+def _carries_fit(
+    i: int,
+    u: int,
+    hit: Bool[np.ndarray, "K M"],
+    kind: Int8[np.ndarray, "K M"],
+) -> bool:
+    """Whether u, joining through i, is a voxel without a fit (so it carries i's fit)."""
+    base = hit[:, i] & hit[:, u] & (kind[:, i] != FIT_NONE)
+    return not bool(np.any(base & (kind[:, u] != FIT_NONE)))
+
+
 def _boundary_guard(
     masked: Int64[np.ndarray, " C"],
     hits: list[WindowHits],
@@ -467,7 +478,9 @@ def _boundary_guard(
     plane or line and within ``guard_support_radius_m`` of c_v. Voxels without a fit
     in a window give no support in that window. The veto spreads through
     26-connected candidates that are coplanar with it (see ``_joins_patch``);
-    candidates without a fit join when their returns lie on the patch's fit.
+    a candidate without a fit joins when its returns lie on the patch's fit and
+    then carries that fit unchanged, so the spreading continues through it and a
+    chain of such voxels cannot bend the plane (sec:body-mask).
 
     Args:
         masked: candidate voxels passing eq:body-test, sorted.
@@ -524,6 +537,10 @@ def _boundary_guard(
         for d in (-1, 0, 1)
         if (a, b, d) != (0, 0, 0)
     ]
+    # Fits used when a vetoed voxel spreads the veto: its own, or the fit it
+    # carries (copied once from the neighbour it joined through, never re-estimated).
+    # Its own returns (hit, kind, axis, centre) are still what others compare with.
+    s_hit, s_kind, s_axis, s_centre = hit.copy(), kind.copy(), axis.copy(), centre.copy()
     stack = np.flatnonzero(veto).tolist()
     while stack:
         i = stack.pop()
@@ -534,8 +551,15 @@ def _boundary_guard(
             u = pos_of.get(int(np.ravel_multi_index(tuple(nb), (g, g, g))))
             if u is None or veto[u]:
                 continue
-            if _joins_patch(i, u, hit, kind, axis, centre, cos_max, cfg.voxel_m):
+            p_hit = np.stack([s_hit[:, i], hit[:, u]], axis=1)
+            p_kind = np.stack([s_kind[:, i], kind[:, u]], axis=1)
+            p_axis = np.stack([s_axis[:, i], axis[:, u]], axis=1)
+            p_centre = np.stack([s_centre[:, i], centre[:, u]], axis=1)
+            if _joins_patch(0, 1, p_hit, p_kind, p_axis, p_centre, cos_max, cfg.voxel_m):
                 veto[u] = True
+                if _carries_fit(0, 1, p_hit, p_kind):
+                    s_hit[:, u], s_kind[:, u] = s_hit[:, i], s_kind[:, i]
+                    s_axis[:, u], s_centre[:, u] = s_axis[:, i], s_centre[:, i]
                 stack.append(u)
     return masked[~veto]
 
