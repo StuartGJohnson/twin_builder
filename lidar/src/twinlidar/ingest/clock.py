@@ -249,13 +249,21 @@ def envelope_stats(
     The drift probe is the largest, over windows of ``probe_ns`` receive time, of
     the smallest residual in the window. An affine envelope that fits touches
     (residual ~0) in every busy window; a drifting scale lifts some windows.
+    A trailing window covering less than half of ``probe_ns`` is left out of the
+    probe (unless it is the only one): a few late final messages alone in it would
+    otherwise read as drift.
     """
     resid = (r - mapped).astype(np.float64) * 1e-9
-    bins = (r - r[0]) // probe_ns
-    order = np.argsort(bins, kind="stable")
-    b_sorted = bins[order]
+    r0 = int(r.min())
+    bins = (r - r0) // probe_ns
+    last = int(bins.max())
+    probe = np.ones(r.shape[0], dtype=bool)
+    if last > 0 and int(r.max()) - (r0 + last * probe_ns) < probe_ns // 2:
+        probe = bins < last
+    order = np.argsort(bins[probe], kind="stable")
+    b_sorted = bins[probe][order]
     starts = np.flatnonzero(np.r_[True, b_sorted[1:] != b_sorted[:-1]])
-    mins = np.minimum.reduceat(resid[order], starts)
+    mins = np.minimum.reduceat(resid[probe][order], starts)
     return EnvelopeStats(
         count=int(resid.shape[0]),
         median_s=float(np.median(resid)),

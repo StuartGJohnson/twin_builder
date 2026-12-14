@@ -114,3 +114,21 @@ def test_clock_reset_starts_new_piece() -> None:
     )
     assert len(cmap.pieces) == 2
     assert np.max(np.abs(cmap.apply(h, r) - true)) < 100_000  # 0.1 ms
+
+
+def test_late_final_message_is_not_drift() -> None:
+    """A 50 ms-late final message alone in a short trailing probe bin is not drift."""
+    h, r, _ = _stream(9, 2.0, 20.0, 250.0)
+    r = r.copy()
+    r[-1] = r[-2] + 50_000_000
+    _, stats, piecewise = fit_clock_map(
+        h,
+        r,
+        reset_jump_ns=5 * 10**9,
+        reorder_max_ns=10**9,
+        window_ns=60 * 10**9,
+        probe_ns=10 * 10**9,
+        drift_max_s=1e-3,
+    )
+    assert stats[0].drift_s < 1e-3
+    assert not piecewise[0]
