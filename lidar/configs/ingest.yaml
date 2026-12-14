@@ -93,5 +93,6 @@ body_mask:              # sec:body-mask; [A] defaults
   guard_coplanar_deg: 10.0     # veto spreads to connected candidates with fits within this angle
   sigma_n_min_rad: 0.05        # floor of sigma_n and sigma_e (eq:body-normal-safe, eq:body-line-safe)
   inherit_fraction: 0.5        # [I] chunk inherits when fewer hit voxels than this reach P_min
+  max_imu_gap_s: 0.05          # [I] pairs never span an IMU gap longer than this (sec:health gap)
   # Fixed rig mask M_0: axis-aligned boxes in the lidar frame, [xmin, ymin, zmin, xmax, ymax, zmax] (m).
   rig_boxes: []

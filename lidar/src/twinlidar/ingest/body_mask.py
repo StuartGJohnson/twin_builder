@@ -314,6 +314,7 @@ def _chunk_mask(
     rot_l: Float64[np.ndarray, "K 3 3"],
     grid: VoxelGrid,
     cfg: BodyMaskConfig,
+    rot_seg: Int64[np.ndarray, " K"] | None = None,
 ) -> tuple[Int64[np.ndarray, " M"], float]:
     """Masked voxels of one chunk before dilation (eq:body-score, eq:body-test).
 
@@ -327,6 +328,10 @@ def _chunk_mask(
         hits: per window, hit voxels with their PCA fits.
         frees: per window, pass-through voxel indices.
         rot_l: per window, orientation of L relative to the session start, shape (K, 3, 3).
+        rot_seg: per window, the gap-free IMU segment its rotation comes from; -1
+            when no IMU sample lies near the window. Only pairs within one segment
+            carry evidence: a rotation integrated across an outage is invented.
+            None: one segment.
 
     Returns:
         Masked voxel indices, and the fraction of hit voxels with >= P_min informative pairs.
@@ -353,6 +358,9 @@ def _chunk_mask(
         f[i, pos[ok]] = True
     centres = grid.centres(cand)
     kk, ll = np.triu_indices(k, 1)
+    if rot_seg is not None:
+        same = (rot_seg[kk] == rot_seg[ll]) & (rot_seg[kk] >= 0)
+        kk, ll = kk[same], ll[same]
     num = np.zeros(cand.shape[0], dtype=np.int64)
     den = np.zeros(cand.shape[0], dtype=np.int64)
     npairs = np.zeros(cand.shape[0], dtype=np.int64)
@@ -654,6 +662,11 @@ def compute_body_mask(
     rot_b = gyro_rotations(imu_t_ns, gyro, gyro_bias)
     mid = t_start + win_ns * np.arange(n_win) + win_ns // 2
     near = nearest_sample(imu_t_ns, mid)
+    # Gap-free IMU segments: rotations are compared only within one (no evidence
+    # across an outage, where eq:body-rot would hold the last rate for the gap).
+    gap_ns = round(cfg.max_imu_gap_s * 1e9)
+    seg_of_sample = np.r_[0, np.cumsum(np.diff(imu_t_ns) > gap_ns)].astype(np.int64)
+    rot_seg = np.where(np.abs(imu_t_ns[near] - mid) <= gap_ns, seg_of_sample[near], -1)
     rot_l = r_bl.T @ rot_b[near] @ r_bl
 
     # Chunks of T_c overlapping by half.
@@ -669,7 +682,7 @@ def compute_body_mask(
         c1 = min(c0 + chunk_ns, t_end + 1)
         ws = [w for w in range(n_win) if c0 <= int(mid[w]) < c1]
         raw, coverage = _chunk_mask(
-            [hits[w] for w in ws], [frees[w] for w in ws], rot_l[ws], grid, cfg
+            [hits[w] for w in ws], [frees[w] for w in ws], rot_l[ws], grid, cfg, rot_seg[ws]
         )
         raw = _boundary_guard(raw, [hits[w] for w in ws], [shells[w] for w in ws], grid, cfg)
         inherit = coverage < cfg.inherit_fraction

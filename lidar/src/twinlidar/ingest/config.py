@@ -103,6 +103,7 @@ class BodyMaskConfig:
     guard_support_fraction: float
     guard_coplanar_deg: float
     inherit_fraction: float
+    max_imu_gap_s: float
     rig_boxes: tuple[tuple[float, float, float, float, float, float], ...]
 
 

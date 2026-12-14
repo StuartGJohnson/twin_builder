@@ -392,3 +392,24 @@ def test_window_rotation_uses_nearest_imu_sample() -> None:
     t = np.array([0, 496_000_000, 520_000_000, 600_000_000], dtype=np.int64)
     q = np.array([-5, 500_000_000, 510_000_000, 508_000_000, 700_000_000], dtype=np.int64)
     assert nearest_sample(t, q).tolist() == [0, 1, 2, 1, 3]
+
+
+def test_no_rotation_evidence_across_imu_outage() -> None:
+    """A still sensor with a 6 s IMU outage after a 0.5 rad/s reading: nothing is masked.
+
+    Integrating the last rate across the outage invents a 3 rad turn; cross-outage
+    pairs would then call the static world sensor-fixed.
+    """
+    cfg = load_ingest_config().body_mask
+    # Tilted mount carried at 0.6 m: the floor lies inside the 1 m search ball.
+    sc = S.render("tilted", 0.6, seed=4, rate_hz=20_000.0, rotate=False, sway=False)
+    t = sc.imu_t_ns
+    t_mid = int(t[0]) + 12 * 10**9
+    keep = (t < t_mid) | (t >= t_mid + 6 * 10**9)
+    imu_t = t[keep]
+    gyro = sc.gyro[keep].copy()
+    gyro[np.searchsorted(imu_t, t_mid) - 1] = sc.gyro_bias + np.array([0.0, 0.0, 0.5])
+    mask = compute_body_mask(sc.pt_t_ns, sc.xyz, imu_t, gyro, sc.gyro_bias, np.eye(3), cfg)
+    world = sc.label == S.WORLD
+    assert np.count_nonzero(world & (np.linalg.norm(sc.xyz, axis=1) <= cfg.radius_m)) > 1000
+    assert not mask.point_flag[world].any()
