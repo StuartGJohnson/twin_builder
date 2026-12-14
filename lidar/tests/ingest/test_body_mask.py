@@ -383,3 +383,12 @@ def test_boundary_guard_spreads_across_sparse_hole() -> None:
     kept = _boundary_guard(vox, [wh] * 6, [shell] * 6, grid, cfg)
     obj = grid.index(np.array([[0.225, 0.075, -0.83]]))
     assert kept.tolist() == obj.tolist()  # the whole floor row is vetoed, the object kept
+
+
+def test_window_rotation_uses_nearest_imu_sample() -> None:
+    """A 0.500 s midpoint between samples at 0.496 s and 0.520 s uses 0.496 s."""
+    from twinlidar.ingest.body_mask import nearest_sample
+
+    t = np.array([0, 496_000_000, 520_000_000, 600_000_000], dtype=np.int64)
+    q = np.array([-5, 500_000_000, 510_000_000, 508_000_000, 700_000_000], dtype=np.int64)
+    assert nearest_sample(t, q).tolist() == [0, 1, 2, 1, 3]

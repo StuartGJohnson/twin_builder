@@ -130,6 +130,23 @@ def gyro_rotations(
     return out
 
 
+def nearest_sample(
+    t_ns: Int64[np.ndarray, " M"], q_ns: Int64[np.ndarray, " Q"]
+) -> Int64[np.ndarray, " Q"]:
+    """Index of the sample nearest in time to each query (ties to the earlier sample).
+
+    Args:
+        t_ns: sample times (ns), sorted, shape (M,), M >= 1.
+        q_ns: query times (ns), shape (Q,).
+    """
+    m = t_ns.shape[0]
+    hi = np.clip(np.searchsorted(t_ns, q_ns), 0, m - 1)
+    lo = np.clip(hi - 1, 0, m - 1)
+    take_lo = np.abs(q_ns - t_ns[lo]) <= np.abs(t_ns[hi] - q_ns)
+    out: Int64[np.ndarray, " Q"] = np.where(take_lo, lo, hi).astype(np.int64)
+    return out
+
+
 @dataclass(frozen=True)
 class WindowHits:
     """Hit voxels of one window and the PCA fit of the local structure (sec:body-mask).
@@ -636,7 +653,7 @@ def compute_body_mask(
     # Orientation of L at each window midpoint (eq:body-rot): R_{L0 Lk} = R_LB R_{B0 Bk} R_BL.
     rot_b = gyro_rotations(imu_t_ns, gyro, gyro_bias)
     mid = t_start + win_ns * np.arange(n_win) + win_ns // 2
-    near = np.clip(np.searchsorted(imu_t_ns, mid), 0, imu_t_ns.shape[0] - 1)
+    near = nearest_sample(imu_t_ns, mid)
     rot_l = r_bl.T @ rot_b[near] @ r_bl
 
     # Chunks of T_c overlapping by half.
