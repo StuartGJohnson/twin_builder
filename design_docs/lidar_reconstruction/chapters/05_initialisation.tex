@@ -30,7 +30,8 @@ static where
   \big|\norm{\bar{\vect{a}}}-g\big|<0.05\,g .
   \label{eq:static-test}
 \end{equation}
-The last condition is only a sanity check on units and calibration. Vibration above
+The last condition is only a sanity check on units and calibration. A window
+containing an IMU gap longer than 20\,ms is not static. Vibration above
 about 10\,Hz averages out within a 0.1\,s sub-window and passes as rest; that is
 harmless here, since $\vect{b}_g$ and $\mat{R}_0$ only need the mean readings. Over that interval:
 \begin{itemize}
