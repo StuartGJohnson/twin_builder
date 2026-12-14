@@ -282,6 +282,9 @@ def run_ingest(session_dir: Path, bag_dirs: list[Path], cfg: IngestConfig) -> In
     xyz = np.concatenate([b.xyz for b in bags])
     intensity = np.concatenate([b.intensity for b in bags])
     ring = np.concatenate([b.ring for b in bags])
+    # Recording health is judged on every mapped return, before range filtering:
+    # returns outside the range limits were still delivered (sec:health).
+    pt_t_all = np.sort(pt_t, kind="stable")
     keep = _range_keep(xyz, cfg)
     dropped = int(keep.shape[0] - np.count_nonzero(keep))
     pt_t, xyz, intensity, ring = pt_t[keep], xyz[keep], intensity[keep], ring[keep]
@@ -320,9 +323,9 @@ def run_ingest(session_dir: Path, bag_dirs: list[Path], cfg: IngestConfig) -> In
     hc = cfg.health
     # Both streams are judged over the shared session interval, so one that
     # starts late or stops early is caught (sec:health).
-    ends = [(int(t[0]), int(t[-1])) for t in (pt_t, imu_t) if t.shape[0]]
+    ends = [(int(t[0]), int(t[-1])) for t in (pt_t_all, imu_t) if t.shape[0]]
     session_ns = (min(e[0] for e in ends), max(e[1] for e in ends)) if ends else None
-    pts_h = stream_health(pt_t, hc.nominal_point_rate_hz, hc, session_ns)
+    pts_h = stream_health(pt_t_all, hc.nominal_point_rate_hz, hc, session_ns)
     imu_h = stream_health(imu_t, hc.nominal_imu_rate_hz, hc, session_ns)
     imu_stable = imu_rate_stable(imu_t, hc.imu_rate_stability)
     ordering = [o for b in bags for o in b.ordering]

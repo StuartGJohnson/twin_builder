@@ -196,3 +196,19 @@ def test_non_finite_imu_reading_rejected(tmp_path: Path, field: str) -> None:
     cfg = load_ingest_config()
     with pytest.raises(BagFormatError, match="non-finite gyro or acceleration"):
         read_bag(tmp_path / "bag", cfg.topics.cloud, cfg.topics.imu)
+
+
+def test_point_health_measured_before_range_filter(tmp_path: Path) -> None:
+    """Returns outside the range limits were still delivered: no point_rate_low for them."""
+    s = make_streams(seed=20, duration_s=4.0)
+    write_bag(tmp_path / "bag", s)
+    cfg = load_ingest_config()
+    r = np.linalg.norm(s.xyz.astype(np.float64), axis=1)
+    max_m = float(np.quantile(r, 0.5))  # range-filter half of the returns
+    cfg = replace(cfg, ranges=replace(cfg.ranges, max_m=max_m))
+    session = tmp_path / "session"
+    run_ingest(session, [tmp_path / "bag"], cfg)
+    meta = read_yaml(session / "ingest" / "meta.yaml")
+    assert meta["counts"]["points_dropped_range"] > 0.4 * r.shape[0]
+    assert "point_rate_low" not in meta["health_flags"]
+    assert meta["rates"]["points"]["rate_ok"]
