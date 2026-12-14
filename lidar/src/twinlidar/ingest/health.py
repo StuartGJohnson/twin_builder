@@ -25,24 +25,44 @@ class StreamHealth:
         min_second_rate_hz: lowest count in any complete 1 s bin.
         max_second_rate_hz: highest count in any complete 1 s bin.
         max_gap_s: largest interval between consecutive samples.
+        start_late_s: how long after the session start the stream begins.
+        end_early_s: how long before the session end the stream stops.
         rate_ok: every complete second reaches ``min_rate_fraction`` of nominal.
-        gap_ok: no gap exceeds ``max_gap_s``.
+        gap_ok: no gap exceeds ``max_gap_s``, and the stream neither starts late
+            nor stops early by more than ``edge_allowance_s``.
     """
 
     rate_hz: float
     min_second_rate_hz: float
     max_second_rate_hz: float
     max_gap_s: float
+    start_late_s: float
+    end_early_s: float
     rate_ok: bool
     gap_ok: bool
 
 
 def stream_health(
-    t_ns: Int64[np.ndarray, " N"], nominal_hz: float, cfg: HealthConfig
+    t_ns: Int64[np.ndarray, " N"],
+    nominal_hz: float,
+    cfg: HealthConfig,
+    session_ns: tuple[int, int] | None = None,
 ) -> StreamHealth:
-    """Per-second rate and gap statistics of sorted times (ns)."""
+    """Per-second rate and gap statistics of sorted times (ns).
+
+    Args:
+        t_ns: sample times (ns, host clock), sorted, shape (N,).
+        nominal_hz: the stream's nominal rate.
+        session_ns: (start, end) of the session over all streams (ns). A stream
+            that starts late or stops early leaves an outage the inter-sample gaps
+            do not see; beyond ``edge_allowance_s`` it fails the gap check.
+            None: the stream's own span.
+    """
     if t_ns.shape[0] < 2:
-        return StreamHealth(0.0, 0.0, 0.0, float("inf"), False, False)
+        return StreamHealth(0.0, 0.0, 0.0, float("inf"), 0.0, 0.0, False, False)
+    t0, t1 = session_ns if session_ns is not None else (int(t_ns[0]), int(t_ns[-1]))
+    start_late = max(0.0, float(int(t_ns[0]) - t0) * 1e-9)
+    end_early = max(0.0, float(t1 - int(t_ns[-1])) * 1e-9)
     span = float(t_ns[-1] - t_ns[0]) * 1e-9
     sec = (t_ns - t_ns[0]) // 1_000_000_000
     counts = np.bincount(sec)
@@ -53,8 +73,10 @@ def stream_health(
         min_second_rate_hz=float(full.min()),
         max_second_rate_hz=float(full.max()),
         max_gap_s=gap,
+        start_late_s=start_late,
+        end_early_s=end_early,
         rate_ok=bool(full.min() >= cfg.min_rate_fraction * nominal_hz),
-        gap_ok=gap <= cfg.max_gap_s,
+        gap_ok=gap <= cfg.max_gap_s and max(start_late, end_early) <= cfg.edge_allowance_s,
     )
 
 

@@ -57,6 +57,7 @@ class HealthConfig:
     nominal_imu_rate_hz: float
     min_rate_fraction: float
     max_gap_s: float
+    edge_allowance_s: float
     imu_rate_stability: float
 
 

@@ -48,6 +48,7 @@ health:                 # sec:health
   nominal_imu_rate_hz: 250.0       # [M] 2.000 ms hardware steps at scale ~2
   min_rate_fraction: 0.9
   max_gap_s: 0.05
+  edge_allowance_s: 0.25           # [I] a stream may start late / stop early by this (3 clouds)
   imu_rate_stability: 0.05         # implementation box: IMU rate stable to +-5%
 
 imu_calibration:        # sec:imu-calib

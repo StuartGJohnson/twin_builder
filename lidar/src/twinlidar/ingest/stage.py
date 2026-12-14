@@ -250,6 +250,8 @@ def _health_dict(h: StreamHealth) -> dict[str, float | bool]:
         "min_second_rate_hz": h.min_second_rate_hz,
         "max_second_rate_hz": h.max_second_rate_hz,
         "max_gap_s": h.max_gap_s,
+        "start_late_s": h.start_late_s,
+        "end_early_s": h.end_early_s,
         "rate_ok": h.rate_ok,
         "gap_ok": h.gap_ok,
     }
@@ -316,8 +318,12 @@ def run_ingest(session_dir: Path, bag_dirs: list[Path], cfg: IngestConfig) -> In
     sensor_fixed = mask.point_flag if mask is not None else np.zeros(pt_t.shape[0], dtype=bool)
 
     hc = cfg.health
-    pts_h = stream_health(pt_t, hc.nominal_point_rate_hz, hc)
-    imu_h = stream_health(imu_t, hc.nominal_imu_rate_hz, hc)
+    # Both streams are judged over the shared session interval, so one that
+    # starts late or stops early is caught (sec:health).
+    ends = [(int(t[0]), int(t[-1])) for t in (pt_t, imu_t) if t.shape[0]]
+    session_ns = (min(e[0] for e in ends), max(e[1] for e in ends)) if ends else None
+    pts_h = stream_health(pt_t, hc.nominal_point_rate_hz, hc, session_ns)
+    imu_h = stream_health(imu_t, hc.nominal_imu_rate_hz, hc, session_ns)
     imu_stable = imu_rate_stable(imu_t, hc.imu_rate_stability)
     ordering = [o for b in bags for o in b.ordering]
     n_back = np.array([o.n_backward for o in ordering], dtype=np.int64)
