@@ -16,8 +16,22 @@ from twinlidar import _libs
 
 T = TypeVar("T")
 
-# lidar/src/twinlidar/config.py -> lidar/configs
-DEFAULT_CONFIG_DIR: Path = Path(__file__).resolve().parents[2] / "configs"
+
+def default_config_dir(module_file: Path) -> Path:
+    """Directory of the default stage configs (``configs/<stage>.yaml``).
+
+    In a source checkout (lidar/src/twinlidar/config.py, editable install) this is
+    lidar/configs, the single source of truth. In an installed wheel it is the
+    copy CMake installs into the package (twinlidar/configs).
+    """
+    package = module_file.resolve().parent
+    checkout = package.parents[1]
+    if (checkout / "pyproject.toml").is_file() and (checkout / "configs").is_dir():
+        return checkout / "configs"
+    return package / "configs"
+
+
+DEFAULT_CONFIG_DIR: Path = default_config_dir(Path(__file__))
 
 
 class ConfigError(ValueError):
