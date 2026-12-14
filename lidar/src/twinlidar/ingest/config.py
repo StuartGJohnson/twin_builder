@@ -69,6 +69,7 @@ class StaticStartConfig:
     eps_gyro_rad_s: float
     eps_acc_m_s2: float
     max_norm_fraction: float
+    max_gap_s: float
     fallback_duration_s: float
     gravity_m_s2: float
 

@@ -52,6 +52,7 @@ static_start:           # sec:static-start, eq:static-test
   eps_gyro_rad_s: 0.037       # [M]
   eps_acc_m_s2: 0.06          # [M]
   max_norm_fraction: 0.05     # ||mean a| - g| < 0.05 g
+  max_gap_s: 0.02             # [I] windows with a longer IMU gap fail (5 samples at 250 Hz)
   fallback_duration_s: 1.0
   gravity_m_s2: 9.80665
 

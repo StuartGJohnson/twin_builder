@@ -67,6 +67,7 @@ def static_windows(
     eps_acc_m_s2: float,
     gravity_m_s2: float,
     max_norm_fraction: float,
+    max_gap_s: float,
 ) -> tuple[int, Bool[np.ndarray, " M"]]:
     """Which sliding windows pass eq:static-test (spread of sub-window means).
 
@@ -80,6 +81,8 @@ def static_windows(
         eps_acc_m_s2: epsilon_a, bound on the RMS accelerometer spread.
         gravity_m_s2: g.
         max_norm_fraction: bound on ||mean a| - g| / g (0.05 in the spec).
+        max_gap_s: a window containing a step between IMU samples longer than this
+            fails: its samples do not cover window_s of continuous rest.
 
     Returns:
         The window length in samples, and a pass flag per window start.
@@ -95,7 +98,10 @@ def static_windows(
     sg, _ = subwindow_spread(gyro, m, n_subwindows)
     sa, ma = subwindow_spread(acc, m, n_subwindows)
     norm_ok = np.abs(np.linalg.norm(ma, axis=1) - gravity_m_s2) < max_norm_fraction * gravity_m_s2
-    return w, (sg < eps_gyro_rad_s) & (sa < eps_acc_m_s2) & norm_ok
+    # Steps i .. i + w - 2 lie inside the window starting at sample i.
+    gaps = np.r_[0, np.cumsum(np.diff(t_ns) > round(max_gap_s * 1e9))]
+    no_gap = gaps[w - 1 :] == gaps[: n - w + 1]
+    return w, (sg < eps_gyro_rad_s) & (sa < eps_acc_m_s2) & norm_ok & no_gap
 
 
 def detect_static_start(
@@ -108,6 +114,7 @@ def detect_static_start(
     eps_gyro_rad_s: float,
     eps_acc_m_s2: float,
     max_norm_fraction: float,
+    max_gap_s: float,
     fallback_duration_s: float,
     gravity_m_s2: float,
 ) -> StaticStart:
@@ -135,6 +142,7 @@ def detect_static_start(
         eps_acc_m_s2=eps_acc_m_s2,
         gravity_m_s2=gravity_m_s2,
         max_norm_fraction=max_norm_fraction,
+        max_gap_s=max_gap_s,
     )
     passing = np.flatnonzero(ok)
     found = passing.shape[0] > 0

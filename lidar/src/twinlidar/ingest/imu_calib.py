@@ -117,11 +117,13 @@ def rest_pose_means(
     max_norm_fraction: float,
     gravity_m_s2: float,
     min_pose_s: float,
+    max_gap_s: float,
 ) -> Float64[np.ndarray, "J 3"]:
     """Mean raw accelerometer reading of every rest interval of at least ``min_pose_s``.
 
     Rest intervals are runs of windows passing eq:static-test, with the
-    closeness-to-g check widened (sec:imu-calib: 20%).
+    closeness-to-g check widened (sec:imu-calib: 20%). Windows containing an IMU
+    gap longer than ``max_gap_s`` fail, so a pose never spans a gap.
 
     Args:
         t_ns: IMU times (ns, host clock), sorted, shape (N,).
@@ -141,6 +143,7 @@ def rest_pose_means(
         eps_acc_m_s2=eps_acc_m_s2,
         gravity_m_s2=gravity_m_s2,
         max_norm_fraction=max_norm_fraction,
+        max_gap_s=max_gap_s,
     )
     edges = np.diff(np.r_[0, ok.astype(np.int8), 0])
     starts = np.flatnonzero(edges == 1)

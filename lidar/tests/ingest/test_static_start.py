@@ -23,6 +23,7 @@ def _detect(t: np.ndarray, gyro: np.ndarray, acc: np.ndarray) -> StaticStart:
         eps_gyro_rad_s=ss.eps_gyro_rad_s,
         eps_acc_m_s2=ss.eps_acc_m_s2,
         max_norm_fraction=ss.max_norm_fraction,
+        max_gap_s=ss.max_gap_s,
         fallback_duration_s=ss.fallback_duration_s,
         gravity_m_s2=ss.gravity_m_s2,
     )
@@ -116,4 +117,14 @@ def test_slow_sway_rejected() -> None:
     gyro += 0.1 * np.sin(2 * np.pi * 2.0 * ts)[:, None] * np.array([1.0, 0.3, 0.0])
     acc += 0.1 * np.sin(2 * np.pi * 2.0 * ts)[:, None] * np.array([0.0, 1.0, 0.0])
     ss = _detect(t, gyro, acc)
+    assert not ss.found
+
+
+def test_window_across_imu_gap_rejected() -> None:
+    """Two 0.3 s rests either side of a 5.7 s gap are not a 0.5 s static interval."""
+    rng = np.random.default_rng(6)
+    t = np.r_[np.arange(75) * 4_000_000, 6_000_000_000 + np.arange(75) * 4_000_000]
+    gyro = GYRO_BIAS + rng.normal(0, GYRO_NOISE, (150, 3))
+    acc = np.array([0.0, 0.0, G]) + rng.normal(0, ACC_NOISE, (150, 3))
+    ss = _detect(t.astype(np.int64), gyro, acc)
     assert not ss.found

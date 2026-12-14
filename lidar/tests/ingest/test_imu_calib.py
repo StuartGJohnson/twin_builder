@@ -136,11 +136,36 @@ def test_rest_pose_means_finds_every_pose() -> None:
         eps_gyro_rad_s=ss.eps_gyro_rad_s,
         eps_acc_m_s2=ss.eps_acc_m_s2,
         max_norm_fraction=cfg.imu_calibration.pose_norm_fraction,
+        max_gap_s=ss.max_gap_s,
         gravity_m_s2=G,
         min_pose_s=cfg.imu_calibration.min_pose_s,
     )
     assert means.shape == (dirs.shape[0], 3)
     np.testing.assert_allclose(means, _readings(dirs), atol=0.05)
+
+
+def test_rest_pose_never_spans_a_gap() -> None:
+    """Two short rests either side of a gap do not form one long calibration pose."""
+    cfg = load_ingest_config()
+    ss = cfg.static_start
+    rng = np.random.default_rng(3)
+    t = np.r_[np.arange(75) * 4_000_000, 6_000_000_000 + np.arange(75) * 4_000_000]
+    gyro = rng.normal(0, 0.035, (150, 3))
+    acc = _readings(np.array([[0.0, 0.0, 1.0]])) + rng.normal(0, 0.058, (150, 3))
+    means = rest_pose_means(
+        t.astype(np.int64),
+        gyro,
+        acc,
+        window_s=ss.window_s,
+        n_subwindows=ss.n_subwindows,
+        eps_gyro_rad_s=ss.eps_gyro_rad_s,
+        eps_acc_m_s2=ss.eps_acc_m_s2,
+        max_norm_fraction=cfg.imu_calibration.pose_norm_fraction,
+        max_gap_s=ss.max_gap_s,
+        gravity_m_s2=G,
+        min_pose_s=cfg.imu_calibration.min_pose_s,
+    )
+    assert means.shape[0] == 0
 
 
 def test_calibration_bag_then_calibrated_ingest(tmp_path: Path) -> None:

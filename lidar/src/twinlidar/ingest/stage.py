@@ -240,6 +240,7 @@ def run_ingest(session_dir: Path, bag_dirs: list[Path], cfg: IngestConfig) -> In
         eps_gyro_rad_s=ss.eps_gyro_rad_s,
         eps_acc_m_s2=ss.eps_acc_m_s2,
         max_norm_fraction=ss.max_norm_fraction,
+        max_gap_s=ss.max_gap_s,
         fallback_duration_s=ss.fallback_duration_s,
         gravity_m_s2=ss.gravity_m_s2,
     )
@@ -464,6 +465,7 @@ def run_imu_calibration(bag_dir: Path, cfg: IngestConfig, serial: str) -> AccCal
         eps_gyro_rad_s=ss.eps_gyro_rad_s,
         eps_acc_m_s2=ss.eps_acc_m_s2,
         max_norm_fraction=ic.pose_norm_fraction,  # sec:imu-calib: widened to 20%
+        max_gap_s=ss.max_gap_s,
         gravity_m_s2=ss.gravity_m_s2,
         min_pose_s=ic.min_pose_s,
     )
