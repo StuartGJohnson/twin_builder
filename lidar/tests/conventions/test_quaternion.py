@@ -68,3 +68,9 @@ def test_pypose_library_order() -> None:
     q = _random_quats(2, 5)
     so3 = pp.SO3(torch.tensor(wxyz_to_pypose(q)))
     np.testing.assert_allclose(so3.matrix().numpy(), quat_wxyz_to_rotmat(q), atol=1e-6)
+
+
+def test_rotmat_to_quat_equal_diagonal() -> None:
+    """120 deg about (1,1,1): trace and diagonal all zero; the w branch is right (PR #1 review)."""
+    r = so3_exp(np.ones(3) / np.sqrt(3.0) * np.radians(120.0))
+    np.testing.assert_allclose(rotmat_to_quat_wxyz(r), [0.5, 0.5, 0.5, 0.5], atol=1e-12)

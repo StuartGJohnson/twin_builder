@@ -47,7 +47,9 @@ def rotmat_to_quat_wxyz(r: Float64[np.ndarray, "... 3 3"]) -> Float64[np.ndarray
     """Hamilton quaternion (w, x, y, z) with w >= 0 of rotation matrices (Shepperd's method).
 
     Picks the largest of w, |x|, |y|, |z| to divide by, so it is accurate for
-    every angle including pi.
+    every angle including pi. With 4w^2 = 1 + tr and 4x^2 = 1 + 2 m00 - tr (and
+    likewise y, z), w^2 >= x^2 iff tr >= m00 and x^2 >= y^2 iff m00 >= m11, so the
+    largest of (tr, m00, m11, m22) selects the largest component.
 
     Args:
         r: rotation matrices, shape (..., 3, 3).
