@@ -406,7 +406,12 @@ the same kind: two surfaces whose normals are within $10^\circ$ and whose centre
 within $s_b$ of each other's plane, or two lines whose directions are within $10^\circ$
 and whose centres lie within $s_b$ of each other's line. It must hold in at least half
 of the windows in which both voxels have fits. A voxel without a fit cannot be vetoed
-directly but can be removed by the spreading.
+directly. It joins the vetoed patch if the centroid of its returns lies within $s_b$
+of a vetoed neighbour's plane or line in at least half of the windows in which both
+are hit and the neighbour has a fit; it then carries that neighbour's fit, so the
+spreading continues through it. This bridges sparse holes in a patch but cannot jump
+to an off-plane object, since every voxel that joins must lie on the plane or line it
+carries, and a carried fit is never re-estimated.
 
 The chunk mask $\mathcal{M}_c$ is the masked set dilated by one voxel \emph{within the
 ball} (dilation never adds voxels with $\norm{\vect{c}_v}>r_b$), joined with a
