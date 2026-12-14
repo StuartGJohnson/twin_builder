@@ -14,13 +14,18 @@ quality record per window. Tests can substitute the ground-truth spline.
 \section{Static start}
 \label{sec:static-start}
 Stillness is detected from the \emph{spread} of the readings, not their size: the
-gyro bias (0.028\,rad/s on our unit) and an uncalibrated accelerometer both shift the
-means. The first interval of at least 0.5\,s is static where, over a sliding 0.5\,s
-window with means $\bar{\vect{\omega}}$ and $\bar{\vect{a}}$,
+gyro bias and an uncalibrated accelerometer both shift the means. Per-sample spread
+is a poor test on the L2, whose resting noise is large (about 0.03\,rad/s and
+0.34\,m/s$^2$ RMS per sample), so thresholds high enough to pass rest also pass slow
+motion. Noise averages out and motion does not, so the test uses the spread of
+\emph{sub-window means}. Split a sliding 0.5\,s window into five 0.1\,s sub-windows
+with means $\bar{\vect{\omega}}_s$, $\bar{\vect{a}}_s$, and overall means
+$\bar{\vect{\omega}}$, $\bar{\vect{a}}$. The first interval of at least 0.5\,s is
+static where
 \begin{equation}
-  \operatorname{rms}_j\norm{\tilde{\vect{\omega}}_j-\bar{\vect{\omega}}}<\epsilon_\omega,
+  \operatorname{rms}_s\norm{\bar{\vect{\omega}}_s-\bar{\vect{\omega}}}<\epsilon_\omega,
   \qquad
-  \operatorname{rms}_j\norm{\tilde{\vect{a}}_j-\bar{\vect{a}}}<\epsilon_a,
+  \operatorname{rms}_s\norm{\bar{\vect{a}}_s-\bar{\vect{a}}}<\epsilon_a,
   \qquad
   \big|\norm{\bar{\vect{a}}}-g\big|<0.05\,g .
   \label{eq:static-test}
@@ -37,9 +42,11 @@ The last condition is only a sanity check on units and calibration. Over that in
   \item $\vect{p}_0=\vect{0}$, zero velocity.
 \end{itemize}
 \assume{Every recording starts with the rig held still for at least 0.5\,s. If not,
-the first second is treated as quasi-static and a warning is raised. Defaults
-$\epsilon_\omega=0.01$\,rad/s and $\epsilon_a=0.05$\,m/s$^2$, to be set from the
-measured noise of a resting bag (about three times its RMS).}
+the first second is treated as quasi-static and a warning is raised. The
+thresholds $\epsilon_\omega$, $\epsilon_a$ are three times the values of the two
+statistics of \cref{eq:static-test} measured on a resting bag of the same unit; with
+the per-sample noise above and a 200--250\,Hz IMU this is roughly 0.02\,rad/s and
+0.2\,m/s$^2$.}
 
 The initial map is built from the static interval's returns, placed with
 $\mat{R}_0$ and $\vect{p}_0$.
