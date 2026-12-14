@@ -178,3 +178,9 @@ def test_calibration_bag_then_calibrated_ingest(tmp_path: Path) -> None:
     assert "no_acc_calibration" not in meta["health_flags"]
     assert abs(meta["static_start"]["acc_norm_m_s2"] - G) < 0.02
     assert np.linalg.norm(meta["static_start"]["acc_bias_m_s2"]) < 0.02
+    # Provenance hashes the calibration file with the bag files.
+    from twinlidar.provenance import sha256_file
+
+    prov = read_yaml(session / "ingest" / "provenance.yaml")
+    hashed = {i["path"]: i["sha256"] for i in prov["inputs"]}
+    assert hashed[str(cal_file.resolve())] == sha256_file(cal_file)

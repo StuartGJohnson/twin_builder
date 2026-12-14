@@ -410,7 +410,11 @@ def run_ingest(session_dir: Path, bag_dirs: list[Path], cfg: IngestConfig) -> In
         "unavailable": ["packet_loss_counters", "dirty_cover_percent"],
     }
     write_yaml(out / "meta.yaml", meta)
-    write_provenance(out, "ingest", to_dict(cfg), [f for b in bags for f in b.files])
+    inputs = [f for b in bags for f in b.files]
+    if cal is not None:
+        # The calibration changes every stored acceleration: hash it like a bag file.
+        inputs.append(Path(cfg.imu_calibration.file).expanduser())
+    write_provenance(out, "ingest", to_dict(cfg), inputs)
     return IngestResult(
         session_dir=session_dir,
         n_points=int(pt_t.shape[0]),
