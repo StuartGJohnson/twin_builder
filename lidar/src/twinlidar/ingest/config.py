@@ -85,7 +85,8 @@ class BodyMaskConfig:
     min_score: float
     max_free: float
     informative_factor: float
-    planar_ratio: float
+    min_fit_points: int
+    line_ratio: float
     sigma_n_min_rad: float
     inherit_fraction: float
     rig_boxes: tuple[tuple[float, float, float, float, float, float], ...]

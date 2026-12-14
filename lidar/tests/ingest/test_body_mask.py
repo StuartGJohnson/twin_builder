@@ -22,6 +22,9 @@ SPHERE_C = np.array([-0.5, 0.0, -0.3])  # operator torso proxy, frame L (m)
 SPHERE_R = 0.15
 BOX_LO = np.array([0.30, 0.30, -0.05])  # second sensor on the mount, frame L
 BOX_HI = np.array([0.40, 0.40, 0.05])
+POLE_XY = np.array([0.06, -0.04])  # handheld pole below the sensor, axis along L z (m)
+POLE_Z = (-0.6, -0.1)
+POLE_R = 0.0125
 
 
 def _rotation(t: Float64[np.ndarray, " N"], rotate: bool) -> Float64[np.ndarray, "N 3 3"]:
@@ -53,6 +56,26 @@ def _ray_box(
     return np.where(hit, tmin, np.inf)
 
 
+def _ray_pole(d: np.ndarray) -> np.ndarray:
+    """Distance along unit rays d from the L origin to the pole cylinder (inf if missed)."""
+    dxy = d[:, :2]
+    a = np.sum(dxy * dxy, axis=1)
+    b = -2.0 * (dxy @ POLE_XY)
+    c = POLE_XY @ POLE_XY - POLE_R**2
+    disc = b * b - 4 * a * c
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t = (-b - np.sqrt(np.maximum(disc, 0.0))) / (2 * a)
+    z = t * d[:, 2]
+    ok = (disc >= 0) & (a > 0) & (t > 0) & (z >= POLE_Z[0]) & (z <= POLE_Z[1])
+    return np.where(ok, t, np.inf)
+
+
+def near_pole(xyz: np.ndarray) -> np.ndarray:
+    """Returns within 2 cm of the pole surface (frame L)."""
+    r = np.linalg.norm(xyz[:, :2] - POLE_XY, axis=1)
+    return (r < POLE_R + 0.02) & (xyz[:, 2] > POLE_Z[0] - 0.02) & (xyz[:, 2] < POLE_Z[1] + 0.02)
+
+
 def _ray_sphere(d: np.ndarray, c: np.ndarray, r: float) -> np.ndarray:
     b = d @ c
     disc = b * b - (c @ c - r * r)
@@ -61,7 +84,12 @@ def _ray_sphere(d: np.ndarray, c: np.ndarray, r: float) -> np.ndarray:
 
 
 def _scene(
-    seed: int, duration_s: float, rotate: bool, rate_hz: float = 30_000.0, height_m: float = 1.4
+    seed: int,
+    duration_s: float,
+    rotate: bool,
+    rate_hz: float = 30_000.0,
+    height_m: float = 1.4,
+    pole: bool = False,
 ):
     rng = np.random.default_rng(seed)
     n = int(duration_s * rate_hz)
@@ -72,9 +100,12 @@ def _scene(
     o_w = _position(t_s, height_m)
     d_w = np.einsum("nij,nj->ni", r_wl, d_l)
     world = _ray_box(o_w, d_w, ROOM_LO, ROOM_HI, inside=True)
-    op = np.minimum(
-        _ray_sphere(d_l, SPHERE_C, SPHERE_R),
-        _ray_box(np.zeros((n, 3)), d_l, BOX_LO, BOX_HI, inside=False),
+    op = np.minimum.reduce(
+        [
+            _ray_sphere(d_l, SPHERE_C, SPHERE_R),
+            _ray_box(np.zeros((n, 3)), d_l, BOX_LO, BOX_HI, inside=False),
+            _ray_pole(d_l) if pole else np.full(n, np.inf),
+        ]
     )
     is_op = op < world
     rng_m = np.where(is_op, op, world) + rng.normal(0, 0.01, n)
@@ -113,10 +144,11 @@ def test_gyro_rotation_integration() -> None:
             0.75,
             marks=pytest.mark.xfail(
                 strict=True,
-                reason="spec issue: with eq:body-normal-safe still 1.6% world vs 0.2%. Floor "
-                "fits fail lambda0 < 0.1 lambda1 in ~45% of windows and those pairs use the "
-                "undiscounted full displacement; pairs hitting v in neither window count to "
-                "P_min (reported to owner)",
+                reason="spec issue: 0.779% world vs 0.2%. Hit voxels with 3-4 returns have "
+                "no fit and use the undiscounted |Delta| (eq:body-line-safe text). Also, "
+                "the synthetic lidar sees the full sphere; the real L2 sees elevation -1..+89 deg "
+                "in L (reference bag), so a dome-up rig never sees the floor within r_b or a "
+                "pole below",
             ),
         ),
     ],
@@ -124,8 +156,9 @@ def test_gyro_rotation_integration() -> None:
 def test_operator_masked_world_kept(duration_s: float, height_m: float) -> None:
     """sec:eval-body label criteria: >= 99% of operator, <= 0.2% of world returns.
 
-    At 1.4 m the floor and ceiling are outside r_b = 1 m; at 0.75 m the floor is
-    inside it and only eq:body-normal-motion keeps it unmasked under yaw.
+    At 1.4 m the floor and ceiling are outside r_b = 1 m. At 0.75 m the floor is
+    inside it (sec:eval-body: the 0.2% limit also holds 0.75 m above the floor),
+    and only eq:body-normal-safe keeps it unmasked under yaw.
     """
     cfg = load_ingest_config().body_mask
     pt_t, xyz, is_op, imu_t, gyro, bias = _scene(0, duration_s, rotate=True, height_m=height_m)
@@ -137,9 +170,52 @@ def test_operator_masked_world_kept(duration_s: float, height_m: float) -> None:
     assert not mask.chunk_inherited.any()
 
 
-def test_floor_under_yaw_not_informative() -> None:
-    """eq:body-normal-motion: a floor voxel under pure yaw has d = 0, a tilt moves it."""
+@pytest.mark.slow
+@pytest.mark.xfail(
+    strict=True,
+    reason="spec issue: the pole gets ~13 returns per window (below n_min per voxel) and, "
+    "hanging along the yaw axis, moves < 3 s_b across itself under the scene's wobble. "
+    "Also, the synthetic lidar sees the full sphere; the real L2 sees elevation -1..+89 deg "
+    "in L (reference bag), so a dome-up rig never sees the floor within r_b or a pole below",
+)
+@pytest.mark.parametrize("height_m", [1.4, 0.75])
+def test_pole_masked_without_rig_mask(height_m: float) -> None:
+    """sec:eval-body: with the rig mask empty, the pole is still masked (eq:body-line-safe)."""
+    cfg = load_ingest_config().body_mask
+    assert cfg.rig_boxes == ()
+    pt_t, xyz, is_op, imu_t, gyro, bias = _scene(0, 30.0, rotate=True, height_m=height_m, pole=True)
+    pole = near_pole(xyz) & is_op
+    assert pole.sum() > 1000
+    mask = compute_body_mask(pt_t, xyz, imu_t, gyro, bias, np.eye(3), cfg)
+    rate = float(np.mean(mask.point_flag[pole]))
+    assert rate >= 0.99, rate
+
+
+def test_safe_motion_surface_and_line() -> None:
+    """eq:body-normal-safe and eq:body-line-safe on hand-computed cases."""
     from twinlidar.ingest.body_mask import (
+        FIT_LINE,
+        FIT_NONE,
+        FIT_SURFACE,
+        _safe_motion,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    z = np.array([0.0, 0.0, 1.0])
+    disp = np.array([[[0.3, 0.0, 0.04], [0.0, 0.0, 0.3], [0.3, 0.0, 0.04]]])  # (1, 3, 3)
+    kind = np.array([[FIT_SURFACE, FIT_LINE, FIT_NONE]], dtype=np.int8)
+    axis = np.broadcast_to(z, (1, 3, 3)).copy()
+    sigma = np.full((1, 3), 0.1)
+    d = _safe_motion(kind, axis, sigma, disp)
+    # Surface (normal z): 0.04 along the normal minus 0.1 * 0.3 of sliding.
+    # Line (axis z): sliding 0.3 along the line discounted to -0.03; no motion across.
+    # No fit: the full displacement.
+    np.testing.assert_allclose(d[0], [0.04 - 0.03, 0.0 - 0.1 * 0.3, np.hypot(0.3, 0.04)])
+
+
+def test_floor_under_yaw_not_informative() -> None:
+    """eq:body-normal-safe: a floor voxel under pure yaw is not informative, a tilt is."""
+    from twinlidar.ingest.body_mask import (
+        FIT_SURFACE,
         VoxelGrid,
         WindowHits,
         _chunk_mask,  # pyright: ignore[reportPrivateUsage]
@@ -149,7 +225,7 @@ def test_floor_under_yaw_not_informative() -> None:
     grid = VoxelGrid.make(cfg.voxel_m, cfg.radius_m)
     v = grid.index(np.array([[0.3, 0.2, -0.8]]))
     up = np.array([[0.0, 0.0, 1.0]])
-    hit = WindowHits(v, up, np.array([True]), np.array([cfg.sigma_n_min_rad]))
+    hit = WindowHits(v, np.array([FIT_SURFACE], np.int8), up, np.array([cfg.sigma_n_min_rad]))
     k = 30
     yaw = so3_exp(np.c_[np.zeros(k), np.zeros(k), np.linspace(0, 6.0, k)])
     # Hit in every window: sensor-fixed-like if every pair were informative.
