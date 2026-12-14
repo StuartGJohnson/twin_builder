@@ -162,8 +162,10 @@ on whether both streams share the hardware clock. The residuals $r_k-a\,h_k-b$ g
 the transport-delay distribution; a positive trend over the session means the scale
 drifts, in which case the fit is made piecewise over 60\,s windows joined
 continuously. Session gaps or clock resets (a jump in $h_k$) start a new piece, but
-only a \emph{persistent} jump does: the new stamps must continue consistently (on one
-line, within 1\,ms) for at least 0.2\,s of hardware time. A shorter excursion is a
+only a \emph{persistent} jump does: over the first 0.2\,s of hardware time after the
+jump, the messages' median residual above that stretch's own lower envelope
+(\cref{eq:clock-lp}) must be at most 1\,ms. (Only the first 0.2\,s is tested, since a
+whole run may drift in scale; the median tolerates ordinary transport jitter.) A shorter excursion is a
 stamp glitch; its messages are dropped and counted, and the piece continues across
 it, so scattered glitches never cut good data into short, poorly fitted pieces.
 A piece qualifies for a message only if the message's hardware stamp lies within the
