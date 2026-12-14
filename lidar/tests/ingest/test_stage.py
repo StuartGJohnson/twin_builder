@@ -85,3 +85,17 @@ def test_large_backward_step_fails_ingest(tmp_path: Path) -> None:
     write_bag(bag, s)
     with pytest.raises(OrderingError):
         run_ingest(tmp_path / "session", [bag], load_ingest_config())
+
+
+def test_disabled_mask_removes_stale_artifact(tmp_path: Path) -> None:
+    """Re-running with body_mask.enabled false leaves no body_mask.npz from the earlier run."""
+    bag = tmp_path / "bag"
+    write_bag(bag, make_streams(seed=13, duration_s=3.0))
+    session = tmp_path / "session"
+    cfg = load_ingest_config()
+    run_ingest(session, [bag], cfg)
+    assert (session / "ingest" / "body_mask.npz").exists()
+    off = replace(cfg, body_mask=replace(cfg.body_mask, enabled=False))
+    run_ingest(session, [bag], off)
+    assert not (session / "ingest" / "body_mask.npz").exists()
+    assert not read_column(session / "ingest" / "points.parquet", "sensor_fixed").any()

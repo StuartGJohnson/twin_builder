@@ -339,6 +339,9 @@ def run_ingest(session_dir: Path, bag_dirs: list[Path], cfg: IngestConfig) -> In
     )
     if mask is not None:
         _write_mask(out / "body_mask.npz", mask)
+    else:
+        # No mask this run: a mask left by an earlier run would not match points.parquet.
+        (out / "body_mask.npz").unlink(missing_ok=True)
 
     meta: dict[str, Any] = {  # Any: YAML document
         "t0_ns": int(imu_t[0]),
