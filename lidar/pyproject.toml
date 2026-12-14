@@ -1,0 +1,49 @@
+[build-system]
+requires = ["scikit-build-core>=0.10"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "twinlidar"
+version = "0.1.0"
+description = "Offline lidar reconstruction for twin_builder (spec: design_docs/lidar_reconstruction)"
+requires-python = ">=3.11"
+license = { text = "BSD-3-Clause" }
+# Installed by conda (environment.yml), listed here so pip can check them.
+# GTSAM and PyTorch are deliberately absent: conda provides them and pip must
+# never try to replace them.
+dependencies = [
+  "numpy",
+  "scipy",
+  "pyarrow",
+  "rosbags",
+  "ruamel.yaml",
+  "jaxtyping",
+]
+
+[project.scripts]
+twinlidar = "twinlidar.cli:main"
+
+[tool.scikit-build]
+wheel.packages = ["src/twinlidar"]
+cmake.version = ">=3.26"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["slow: synthetic end-to-end runs (pytest -m slow)"]
+addopts = "-m 'not slow'"
+
+[tool.pyright]
+include = ["src", "tests"]
+typeCheckingMode = "strict"
+pythonVersion = "3.11"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "NPY", "RUF"]
+# jaxtyping shape strings are not forward references: F722 misreads them and UP037
+# would unquote "3" into an int.
+ignore = ["F722", "UP037"]
