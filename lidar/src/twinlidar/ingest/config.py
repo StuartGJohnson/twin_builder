@@ -37,6 +37,7 @@ class ClockConfig:
     assign_min_delay_s: float
     assign_max_delay_s: float
     assign_agree_s: float
+    unassigned_max_fraction: float
 
 
 @dataclass(frozen=True)

@@ -340,8 +340,13 @@ def run_ingest(session_dir: Path, bag_dirs: list[Path], cfg: IngestConfig) -> In
         flags.append("clock_piecewise")
     if sum(len(b.clock.pieces) for b in bags) > len(bags):
         flags.append("clock_reset")
-    n_unassigned = sum(b.imu_unassigned + b.clouds_unassigned for b in bags)
-    if n_unassigned:
+    # sec:hw-clock: flag when more than unassigned_max_fraction of either stream is dropped.
+    imu_drop = sum(b.imu_unassigned for b in bags)
+    cloud_drop = sum(b.clouds_unassigned for b in bags)
+    imu_total = imu_drop + sum(b.imu_t_ns.shape[0] for b in bags)
+    cloud_total = cloud_drop + sum(b.cloud_t_ns.shape[0] for b in bags)
+    max_frac = cfg.clock.unassigned_max_fraction
+    if imu_drop > max_frac * imu_total or cloud_drop > max_frac * cloud_total:
         flags.append("clock_unassigned_messages")
     if not static.found:
         flags.append("no_static_start")
@@ -463,8 +468,8 @@ def run_ingest(session_dir: Path, bag_dirs: list[Path], cfg: IngestConfig) -> In
             "n_poses": cal.n_poses,
         },
         "clock_unassigned": {
-            "imu": sum(b.imu_unassigned for b in bags),
-            "clouds": sum(b.clouds_unassigned for b in bags),
+            "imu": imu_drop,
+            "clouds": cloud_drop,
         },
         "counts": {
             "points": int(pt_t.shape[0]),

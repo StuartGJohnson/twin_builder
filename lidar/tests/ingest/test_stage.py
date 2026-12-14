@@ -101,20 +101,27 @@ def test_disabled_mask_removes_stale_artifact(tmp_path: Path) -> None:
     assert not read_column(session / "ingest" / "points.parquet", "sensor_fixed").any()
 
 
-def test_corrupt_imu_stamp_is_dropped_and_flagged(tmp_path: Path) -> None:
-    """A message that fits no clock piece is dropped and counted, not mis-timed."""
-    s = make_streams(seed=14, duration_s=4.0)
+@pytest.mark.parametrize(("n_bad", "flagged"), [(1, False), (5, True)])
+def test_corrupt_imu_stamps_dropped_and_flagged_above_limit(
+    tmp_path: Path, n_bad: int, flagged: bool
+) -> None:
+    """Messages fitting no clock piece are dropped and counted; flagged above 0.1 % (sec:hw-clock).
+
+    The bad stamps are one contiguous burst with a different jump each, so each is
+    a one-message piece that cannot be fitted, and the good data stays in two pieces.
+    """
+    s = make_streams(seed=14, duration_s=4.0)  # 1000 IMU messages: 1 is 0.1 %, 5 is 0.5 %
     stamps = s.imu_stamp_ns.copy()
-    stamps[500] += 3_000 * 10**9
+    stamps[500 : 500 + n_bad] += 3_000 * 10**9 * np.arange(1, n_bad + 1)
     bag = tmp_path / "bag"
     write_bag(bag, replace(s, imu_stamp_ns=stamps))
     session = tmp_path / "session"
     run_ingest(session, [bag], load_ingest_config())
     meta = read_yaml(session / "ingest" / "meta.yaml")
-    assert meta["clock_unassigned"] == {"imu": 1, "clouds": 0}
-    assert "clock_unassigned_messages" in meta["health_flags"]
+    assert meta["clock_unassigned"] == {"imu": n_bad, "clouds": 0}
+    assert ("clock_unassigned_messages" in meta["health_flags"]) == flagged
     t = read_column(session / "ingest" / "imu.parquet", "t_ns")
-    assert t.shape[0] == s.imu_stamp_ns.shape[0] - 1
+    assert t.shape[0] == s.imu_stamp_ns.shape[0] - n_bad
     assert np.all(np.diff(t) > 0)
 
 

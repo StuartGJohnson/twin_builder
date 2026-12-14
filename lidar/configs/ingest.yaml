@@ -22,13 +22,14 @@ clock:                  # sec:hw-clock
   envelope_drift_max_s: 1.0e-3  # [I] largest min-residual in any probe window
   reset_jump_s: 5.0           # [I] forward hardware-stamp jump that starts a new piece
   reorder_max_s: 1.0          # [I] backward stamp step beyond this is a reset, not reordering
-  # [I] A message belongs to the clock piece under which its transport delay
+  # A message belongs to the clock piece under which its transport delay
   # (receive - mapped time) lies in this range; messages fitting no piece, or
-  # several that disagree by more than assign_agree_s, are dropped and counted
-  # (clock_unassigned_messages). Plausible pieces that agree are one epoch.
+  # several that disagree by more than assign_agree_s, are dropped and counted.
+  # Plausible pieces that agree are one epoch.
   assign_min_delay_s: -0.01
   assign_max_delay_s: 1.0
   assign_agree_s: 1.0e-3
+  unassigned_max_fraction: 1.0e-3  # flag clock_unassigned_messages above this, per stream
 
 ordering:               # sec:point-time, paragraph Ordering
   max_backward_s: 5.0e-4      # hardware scale
@@ -59,7 +60,7 @@ static_start:           # sec:static-start, eq:static-test
   eps_gyro_rad_s: 0.037       # [M]
   eps_acc_m_s2: 0.06          # [M]
   max_norm_fraction: 0.05     # ||mean a| - g| < 0.05 g
-  max_gap_s: 0.02             # [I] windows with a longer IMU gap fail (5 samples at 250 Hz)
+  max_gap_s: 0.02             # windows with a longer IMU gap are not static (eq:static-test)
   fallback_duration_s: 1.0
   gravity_m_s2: 9.80665
 
