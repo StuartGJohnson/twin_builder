@@ -116,3 +116,27 @@ def test_corrupt_imu_stamp_is_dropped_and_flagged(tmp_path: Path) -> None:
     t = read_column(session / "ingest" / "imu.parquet", "t_ns")
     assert t.shape[0] == s.imu_stamp_ns.shape[0] - 1
     assert np.all(np.diff(t) > 0)
+
+
+def test_cloud_scale_checked_per_clock_piece(tmp_path: Path) -> None:
+    """A hardware-clock jump splits the map; the cloud scale is fitted per piece, not across it."""
+    s = make_streams(seed=15, duration_s=8.0)
+    jump = 100 * 10**9  # hardware clock jumps 100 s forward half way through
+    t_mid = int(s.imu_true_ns[0]) + 4 * 10**9
+    imu_stamp = s.imu_stamp_ns + np.where(s.imu_true_ns > t_mid, jump, 0)
+    cloud_true = s.point_true_ns[s.offsets[:-1]]
+    cloud_stamp = s.cloud_stamp_ns + np.where(cloud_true > t_mid, jump, 0)
+    bag = tmp_path / "bag"
+    write_bag(bag, replace(s, imu_stamp_ns=imu_stamp, cloud_stamp_ns=cloud_stamp))
+    session = tmp_path / "session"
+    run_ingest(session, [bag], load_ingest_config())
+    meta = read_yaml(session / "ingest" / "meta.yaml")
+    assert len(meta["clock"][0]["pieces"]) == 2
+    assert meta["clock"][0]["cloud_scale_rel_diff"] < 1e-4
+    assert "clock_reset" in meta["health_flags"]
+    assert "cloud_imu_scale_disagree" not in meta["health_flags"]
+    t = read_column(session / "ingest" / "points.parquet", "t_ns")
+    r = np.linalg.norm(s.xyz.astype(np.float64), axis=1)
+    true = s.point_true_ns[(r >= 0.3) & (r <= 30.0)]  # the default range filter
+    err = np.abs(np.sort(t) - np.sort(true))
+    assert err.max() < 200_000  # 0.2 ms: both epochs mapped

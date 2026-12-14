@@ -122,10 +122,7 @@ def ingest_raw_bag(raw: RawBag, cfg: IngestConfig) -> IngestedBag:
     imu_t = cmap.apply(imu.stamp_ns, imu.recv_ns)
 
     # Cloud stream fitted separately: its scale must agree with the IMU's (sec:hw-clock, Checks).
-    cpiece = affine_piece(clouds.stamp_ns, clouds.recv_ns)
-    a_cloud = float(cpiece.slopes(clouds.stamp_ns[:1])[0])
-    a_imu = float(np.median(cmap.slopes(clouds.stamp_ns, clouds.recv_ns)))
-    rel = abs(a_cloud - a_imu) / a_imu
+    rel = _cloud_scale_rel_diff(cmap, clouds.stamp_ns, clouds.recv_ns)
     cloud_t = cmap.apply(clouds.stamp_ns, clouds.recv_ns)
     cstats = envelope_stats(clouds.recv_ns, cloud_t, round(ck.envelope_probe_s * 1e9))
 
@@ -177,6 +174,28 @@ def ingest_raw_bag(raw: RawBag, cfg: IngestConfig) -> IngestedBag:
         cloud_n=counts.astype(np.int64),
         ordering=tuple(ordering),
     )
+
+
+def _cloud_scale_rel_diff(
+    cmap: ClockMap, h: Int64[np.ndarray, " C"], r: Int64[np.ndarray, " C"]
+) -> float:
+    """Largest relative disagreement of cloud and IMU scales, one cloud fit per clock piece.
+
+    One fit across a clock reset would mix two epochs and report a meaningless
+    scale. Pieces with fewer than two clouds, or with equal stamps, have no
+    cloud scale and are skipped; 0 when no piece has one.
+    """
+    idx = cmap.assign(h, r)
+    worst = 0.0
+    for i in range(len(cmap.pieces)):
+        sel = idx == i
+        hs, rs = h[sel], r[sel]
+        if hs.shape[0] < 2 or int(hs.min()) == int(hs.max()):
+            continue
+        a_cloud = float(affine_piece(hs, rs).slopes(hs[:1])[0])
+        a_imu = float(np.median(cmap.pieces[i].slopes(hs)))
+        worst = max(worst, abs(a_cloud - a_imu) / a_imu)
+    return worst
 
 
 def _keep_imu(imu: RawImu, keep: Bool[np.ndarray, " M"]) -> RawImu:
