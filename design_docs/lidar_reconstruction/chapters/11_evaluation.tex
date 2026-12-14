@@ -44,15 +44,21 @@ This test shows that returns from objects carried with the sensor are ignored
 \end{enumerate}
 Pass criteria:
 \begin{itemize}
-  \item at least 99\% of operator returns are labelled sensor-fixed, by the ingest
+  \item at least 99\% of the operator returns that are in the field of view are
+        labelled sensor-fixed, by the ingest
         mask and the second pass of \cref{sec:body-pass2} together;
   \item on the straight-walk stretch with little rotation, where the ingest mask alone
         is expected to fall short, the second pass brings the rate above 99\%;
   \item at most 0.2\% of world returns are labelled sensor-fixed, including in the
         straight-corridor stretch;
-  \item with the rig mask $\mathcal{M}_0$ empty, the pole is still masked by the
-        automatic test (exercises the line-like case of \cref{eq:body-line-safe});
-  \item the 0.2\% limit also holds with the sensor carried 0.75\,m above the floor;
+  \item all criteria hold for both standard mounts of \cref{ch:synthetic} (dome up
+        and tilted) over their range of carrying heights;
+  \item with the rig mask $\mathcal{M}_0$ empty, the offset camera mast is still
+        masked by the automatic test (exercises the line-like case of
+        \cref{eq:body-line-safe});
+  \item with a mast directly above the dome (closer than 0.5\,m to the yaw axis), the
+        automatic test is \emph{not} required to mask it, but with the mast in
+        $\mathcal{M}_0$ none of its returns survive;
   \item trajectory error and Chamfer distance of the operator run are within 10\% of
         the operator-free run;
   \item no surface is extracted at the operator's swept positions (no ``tube'' along
