@@ -183,6 +183,14 @@ def read_bag(path: Path, cloud_topic: str, imu_topic: str) -> RawBag:
         np.array(gyro, dtype=np.float64).reshape(-1, 3),
         np.array(acc, dtype=np.float64).reshape(-1, 3),
     )
+    # Non-finite IMU readings would poison the static-start sums and the body-mask
+    # rotations without tripping any timing check: the bag is rejected.
+    bad = np.flatnonzero(~np.all(np.isfinite(np.c_[imu.gyro, imu.acc]), axis=1))
+    if bad.shape[0]:
+        raise BagFormatError(
+            f"{path}: {bad.shape[0]} IMU messages with non-finite gyro or acceleration "
+            f"(first at IMU message {bad[0]})"
+        )
     clouds = RawClouds(
         np.array(c_stamp, dtype=np.int64),
         np.array(c_recv, dtype=np.int64),

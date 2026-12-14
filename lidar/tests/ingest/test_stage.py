@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from twinlidar.ingest import load_ingest_config, run_ingest
+from twinlidar.ingest.bag import BagFormatError, read_bag
 from twinlidar.ingest.ordering import OrderingError
 
 from ..helpers import read_column, read_yaml
@@ -183,3 +184,15 @@ def test_bag_with_every_cloud_unassigned_does_not_abort_session(tmp_path: Path) 
     assert meta["clock_unassigned"] == {"imu": 0, "clouds": bad.cloud_stamp_ns.shape[0]}
     assert "clock_unassigned_messages" in meta["health_flags"]
     assert meta["clock"][1]["cloud_residuals"]["count"] == 0
+
+
+@pytest.mark.parametrize("field", ["gyro", "acc"])
+def test_non_finite_imu_reading_rejected(tmp_path: Path, field: str) -> None:
+    """A NaN gyro or acceleration reading is a bag format error, not silent poison."""
+    s = make_streams(seed=19, duration_s=2.0)
+    values = getattr(s, field).copy()
+    values[123, 1] = np.nan
+    write_bag(tmp_path / "bag", replace(s, **{field: values}))
+    cfg = load_ingest_config()
+    with pytest.raises(BagFormatError, match="non-finite gyro or acceleration"):
+        read_bag(tmp_path / "bag", cfg.topics.cloud, cfg.topics.imu)
