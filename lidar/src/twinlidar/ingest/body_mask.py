@@ -37,7 +37,10 @@ FIT_LINE = 2
 
 @dataclass(frozen=True)
 class VoxelGrid:
-    """Dense voxel grid in L covering the ball |x| <= radius (sec:body-mask, Grid).
+    """Dense voxel grid in L over the ball |x| <= radius and the rig boxes (sec:body-mask, Grid).
+
+    The automatic mask stays within the ball (``in_ball``); the grid extends past it
+    only so that the fixed rig mask M_0 can reach boxes outside the ball.
 
     Index i along an axis covers [(i - half) s, (i - half + 1) s).
     """
@@ -55,8 +58,14 @@ class VoxelGrid:
         return self.size**3
 
     @staticmethod
-    def make(voxel_m: float, radius_m: float) -> VoxelGrid:
-        return VoxelGrid(voxel_m, radius_m, int(np.ceil(radius_m / voxel_m)))
+    def make(
+        voxel_m: float,
+        radius_m: float,
+        rig_boxes: tuple[tuple[float, float, float, float, float, float], ...] = (),
+    ) -> VoxelGrid:
+        """Grid of voxel size ``voxel_m`` (m) reaching ``radius_m`` and every rig box (m, L)."""
+        extent = max([radius_m, *(abs(c) for b in rig_boxes for c in b)])
+        return VoxelGrid(voxel_m, radius_m, int(np.ceil(extent / voxel_m)))
 
     def index(
         self, xyz: Float32[np.ndarray, "N 3"] | Float64[np.ndarray, "N 3"]
@@ -612,7 +621,7 @@ def compute_body_mask(
     Returns:
         The body mask record.
     """
-    grid = VoxelGrid.make(cfg.voxel_m, cfg.radius_m)
+    grid = VoxelGrid.make(cfg.voxel_m, cfg.radius_m, cfg.rig_boxes)
     n = int(pt_t_ns.shape[0])
     empty = BodyMask(
         np.zeros(0, np.int64),

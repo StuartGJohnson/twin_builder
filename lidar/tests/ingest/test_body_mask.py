@@ -413,3 +413,15 @@ def test_no_rotation_evidence_across_imu_outage() -> None:
     world = sc.label == S.WORLD
     assert np.count_nonzero(world & (np.linalg.norm(sc.xyz, axis=1) <= cfg.radius_m)) > 1000
     assert not mask.point_flag[world].any()
+
+
+def test_rig_box_outside_search_ball_is_masked() -> None:
+    """M_0 is independent of the search ball: a camera box at 1.2 m (r_b = 1 m) is masked."""
+    cfg = replace(load_ingest_config().body_mask, rig_boxes=((-0.1, -0.1, 1.1, 0.1, 0.1, 1.3),))
+    xyz = np.array([[0.0, 0.0, 1.2], [0.05, -0.05, 1.15], [0.0, 0.0, 1.5], [0.3, 0.0, 0.0]])
+    t0 = 1_797_000_000_000_000_000
+    pt_t = t0 + np.arange(4, dtype=np.int64) * 1_000_000
+    imu_t = t0 + np.arange(10, dtype=np.int64) * 4_000_000
+    gyro = np.zeros((10, 3))
+    mask = compute_body_mask(pt_t, xyz.astype(np.float32), imu_t, gyro, np.zeros(3), np.eye(3), cfg)
+    assert mask.point_flag.tolist() == [True, True, False, False]
