@@ -79,7 +79,9 @@ gradient is exact at each refit; only the Hessian omits the curvature from the
 plane's dependence on the points. BALM's second-order Hessian
 \citep{liu2021balm} may replace it later to speed convergence; the
 \texttt{PlaneEVMFactor} of \texttt{gtsam\_points} \citep{gtsam_points} implements that
-Hessian for per-scan poses and can be adapted.
+Hessian for per-scan poses. \texttt{gtsam\_points} is not a dependency (it is C++ only
+and not packaged for conda); being MIT-licensed, its code may be read and adapted
+with attribution.
 
 \section{Factor grouping}
 \label{sec:grouping}

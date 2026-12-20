@@ -19,9 +19,11 @@ full $\SE$ transform is estimated and gravity alignment is checked as a test.
 \section{Placing a new session}
 \begin{enumerate}
   \item Run ingest, initialisation and consistency on the new session alone.
-  \item Coarse placement: global registration (FPFH and TEASER++, \cref{sec:hypotheses})
-        of the new session's cloud, downsampled to 0.2\,m, against the existing map;
-        or a manual placement from the user if registration fails.
+  \item Coarse placement: gravity-aware 4-DoF global registration, with the
+        KISS-Matcher fallback (\cref{sec:hypotheses}), of the new session's cloud,
+        downsampled to 0.2\,m, against the existing map; gravity is known in every
+        session, so only yaw and position are unknown. A manual placement by the user
+        is the last resort if registration fails.
   \item Joint consistency: the segments of all sessions enter one robust pose graph
         (\cref{sec:pose-graph}). Cross-session pairs are candidates like any
         non-adjacent pair; a session is simply a chain of segments with no trusted

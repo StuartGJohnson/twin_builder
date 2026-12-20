@@ -62,9 +62,9 @@ Each entry below was checked against the project's own licence file in December 
 Component & Licence & Use \\
 \midrule
 GTSAM & BSD (simplified) & factor graphs, solvers \\
-gtsam\_points & MIT & GICP factors, reference \texttt{PlaneEVMFactor} \\
+gtsam\_points & MIT & reference only, not a dependency (\texttt{PlaneEVMFactor}) \\
 small\_gicp & MIT & GICP registration \\
-TEASER++ & MIT & robust global registration \\
+KISS-Matcher & MIT (PyPI metadata) & fallback global registration; bundled dependencies to be checked \\
 Open3D & MIT & FPFH, ray casting, TSDF, I/O \\
 VDBFusion & MIT & TSDF fusion \\
 OpenVDB & Apache-2.0 & VDBFusion dependency \\
@@ -85,7 +85,9 @@ unilidar\_sdk2 & BSD-3-Clause & driver reference (recording only) \\
 \paragraph{Excluded (GPL).} FAST-LIO, BALM and HBA are GPL-2.0 and are cited as
 papers only. The upstream Point-LIO repository carries a BSD-style licence inherited
 from LOAM, but the \texttt{point\_lio\_ros2} port ships a GPL-2.0 licence file (while
-its \texttt{package.xml} says BSD); it is not used.
+its \texttt{package.xml} says BSD); it is not used. TEASER++ itself is MIT, but its
+max-clique solver depends on PMC, which is GPL; it is replaced by our own
+gravity-aware 4-DoF search (\cref{sec:hypotheses}).
 
 \section{Build environment}
 \label{sec:environment}
@@ -152,6 +154,7 @@ dependencies:
       - rosbags
       - small_gicp
       - open3d
+      - kiss-matcher
 variables:
   PYTHONNOUSERSITE: "1"
 \end{verbatim}

@@ -28,5 +28,6 @@ dependencies:
       - rosbags
       - small_gicp
       - open3d
+      - kiss-matcher
 variables:
   PYTHONNOUSERSITE: "1"

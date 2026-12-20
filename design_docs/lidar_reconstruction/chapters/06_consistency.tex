@@ -58,12 +58,56 @@ is computed:
   \item \textbf{Local:} GICP from the initial relative pose, on clouds downsampled to
         0.1\,m.
   \item \textbf{Global}, when the local result fails the acceptance test or the
-        initial pose is untrusted (either segment adjacent to a suspect cut): FPFH
-        features on 0.2\,m-downsampled clouds, correspondences by mutual nearest
-        neighbour in feature space, robust registration with TEASER++
-        \citep{yang2020teaser}, then GICP refinement. The top three distinct
-        solutions are kept as separate hypotheses.
+        initial pose is untrusted (either segment adjacent to a suspect cut): the
+        gravity-aware 4-DoF search below, with KISS-Matcher as fallback, then GICP
+        refinement. The top three distinct solutions are kept as separate hypotheses.
 \end{enumerate}
+
+\paragraph{Gravity-aware 4-DoF search.} The initialiser's trajectory gives every
+segment its roll and pitch: gravity is observable, only yaw and position drift. Each
+segment cloud is therefore expressed in a \emph{gravity-aligned} frame $G_j$ (the
+segment frame rotated so that $+z$ is up), and the relative pose between two such
+frames is a yaw $\psi$ and a translation $\vect{t}$:
+\begin{equation}
+  \vect{q}=\mat{R}_z(\psi)\,\vect{p}+\vect{t}.
+  \label{eq:4dof}
+\end{equation}
+Residual tilt (well under $1^\circ$) is removed by the 6-DoF GICP refinement that
+follows. Reducing six unknowns to four shrinks the minimal sample from three
+correspondences to two, which cuts the RANSAC draws needed at a 10\% inlier rate and
+99\% confidence from about 4\,600 to about 460, and makes tilted false solutions
+impossible.
+\begin{enumerate}
+  \item \textbf{Correspondences.} FPFH features (Open3D) on 0.2\,m-downsampled clouds;
+        mutual nearest neighbours in feature space give pairs $(\vect{p}_k,\vect{q}_k)$.
+  \item \textbf{Gravity pre-filter.} Two correct pairs $k,l$ satisfy
+        $\big|(q_{l,z}-q_{k,z})-(p_{l,z}-p_{k,z})\big|<\tau_z$ and
+        $\big|\norm{\vect{q}_l-\vect{q}_k}-\norm{\vect{p}_l-\vect{p}_k}\big|<\tau_d$.
+        Each pair counts the pairs compatible with it; pairs whose count is below
+        half the largest count are dropped. This is a cheap one-dimensional stand-in
+        for a max-clique search.
+  \item \textbf{Two-point solver.} For a sample $k,l$ with horizontal separation of
+        at least 0.5\,m, let $\vect{a}$ and $\vect{b}$ be the horizontal parts of
+        $\vect{p}_l-\vect{p}_k$ and $\vect{q}_l-\vect{q}_k$. Then
+        $\psi=\operatorname{atan2}(a_xb_y-a_yb_x,\ a_xb_x+a_yb_y)$ and
+        $\vect{t}=\tfrac12\big[(\vect{q}_k+\vect{q}_l)-\mat{R}_z(\psi)(\vect{p}_k+\vect{p}_l)\big]$.
+  \item \textbf{Scoring.} Truncated least squares: the number of filtered pairs with
+        $\norm{\vect{q}-\mat{R}_z(\psi)\vect{p}-\vect{t}}<0.3$\,m. Draws continue
+        adaptively until 99\% confidence for the current best inlier rate, capped at
+        5\,000; the hypothesis is then re-estimated from its inliers (closed-form
+        yaw and translation by least squares).
+  \item \textbf{Distinct solutions.} Solutions differing by more than $10^\circ$ in
+        yaw or 1\,m in translation are distinct; the best three go on to GICP.
+\end{enumerate}
+\assume{4-DoF search defaults: $\tau_z=0.1$\,m, $\tau_d=0.2$\,m; segment roll and
+pitch errors below $1^\circ$ after initialisation.}
+
+\paragraph{Fallback: KISS-Matcher.} When no 4-DoF hypothesis passes the acceptance
+test (typically low-overlap loop closures), the pair is retried with KISS-Matcher
+\citep{lim2025kissmatcher} on the same gravity-aligned clouds. It solves in 6 DoF;
+a solution tilted more than $3^\circ$ from gravity is rejected, which keeps the
+gravity constraint as a check. TEASER++ \citep{yang2020teaser} is not used: its
+max-clique solver depends on the GPL-licensed PMC library.
 A hypothesis is accepted for the graph when its GICP inlier fraction (pairs within
 0.1\,m) exceeds 0.3 and its RMS point-to-plane error is below 5\,cm. Its information
 matrix is the GICP Gauss--Newton Hessian, scaled so that the normalised residual of a
@@ -122,8 +166,9 @@ which smooths the joins between segments. This spline initialises plane refineme
 \textbf{Input:} initial spline, window quality, ingested points. \textbf{Output:}
 corrected spline; per-segment status (trusted, re-registered, excluded); accepted
 edges with residuals; free-space violation rates.\\[2pt]
-\textbf{Libraries:} GICP from \texttt{small\_gicp} or \texttt{gtsam\_points}; FPFH
-from Open3D; TEASER++; \texttt{gtsam::GncOptimizer}.\\[2pt]
+\textbf{Libraries:} GICP from \texttt{small\_gicp}; FPFH
+from Open3D; own 4-DoF RANSAC (\cref{eq:4dof}); KISS-Matcher (fallback);
+\texttt{gtsam::GncOptimizer}.\\[2pt]
 \textbf{Parameters:} segment length 2\,s (1--3\,s); overlap threshold 0.2 and margin
 1\,m; acceptance (0.3 inliers, 5\,cm RMS); TLS threshold 12.59; surfel radius
 0.07\,m; violation threshold 0.05.\\[2pt]
