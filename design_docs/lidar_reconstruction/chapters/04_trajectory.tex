@@ -204,6 +204,33 @@ convert them to a spline by minimising
 initialised with each knot set to the nearest sample pose. The IMU terms keep the
 fit physically plausible across gaps and discontinuities.
 
+\paragraph{Details of the fit.}
+\begin{itemize}
+  \item \emph{Knot grid.} The fit uses the session's knot grid (\cref{sec:knots})
+        when one exists, so that fitted splines from different stages share knots.
+        Otherwise the first knot is placed one $\Delta t$ before the first sample.
+  \item \emph{Biases.} Bias knots and their random-walk terms are part of the fit.
+  \item \emph{Coverage and smoothness.} The IMU must cover the fitted interval;
+        knots constrained only by sparse poses are otherwise undetermined (a test
+        showed 0.97\,m of drift in the last three knots). Because real recordings drop
+        IMU messages, a weak smoothness prior on second differences of the knots is
+        always added:
+        \begin{equation}
+          \vect{r}_{s,k}=\begin{bmatrix}
+            \Log(\mat{R}_{k-1}^\top\mat{R}_k)-\Log(\mat{R}_k^\top\mat{R}_{k+1})\\
+            \vect{p}_{k+1}-2\vect{p}_k+\vect{p}_{k-1}
+          \end{bmatrix},\qquad
+          \mat{\Sigma}_s=\diag\big(\sigma_\alpha^2\Delta t^4\,\mat{I},\ \sigma_\text{acc}^2\Delta t^4\,\mat{I}\big),
+          \label{eq:knot-smooth}
+        \end{equation}
+        with $\sigma_\alpha=20$\,rad/s$^2$ and $\sigma_\text{acc}=20$\,m/s$^2$, so it is
+        negligible wherever IMU data exists and only bridges gaps. IMU gaps longer
+        than 0.2\,s are flagged in the health report.
+  \item \emph{Defaults.} Pose sigmas $0.01$\,rad and $0.01$\,m unless the caller
+        supplies covariances; the Levenberg--Marquardt solver runs at most 50
+        iterations, with a relative error tolerance of $10^{-10}$.
+\end{itemize}
+
 \begin{implbox}[trajectory]
 \textbf{State:} pose knots \texttt{X(k)} (\texttt{Pose3}); bias knots \texttt{B(l)}
 (\texttt{imuBias::ConstantBias}); \texttt{E} $=\Tf{\B}{\Lf}$ (\texttt{Pose3});

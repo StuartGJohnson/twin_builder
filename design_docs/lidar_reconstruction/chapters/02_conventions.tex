@@ -148,9 +148,23 @@ ingest.
 Lidar--inertial estimation is invariant to a global translation and to rotation
 about gravity (4 degrees of freedom). The gauge is fixed by anchoring the first
 knot: its position is zero and its yaw is zero; its roll and pitch remain free
-and are determined by gravity. In GTSAM this is a prior on the first knot with
-large variance on roll and pitch and very small variance on the other four
-components.
+and are determined by gravity. Roll, pitch and yaw here are about the \emph{world}
+axes, not the knot's own body axes: on a tilted mount the body $z$ axis is far from
+world vertical, and a prior with sigmas on body axes would pin the wrong rotation.
+In GTSAM this is a \texttt{Pose3} prior on the first knot $\mat{T}_0=(\mat{R}_0,\vect{p}_0)$
+whose information, in GTSAM's right-perturbation tangent (rotation first), is
+\begin{equation}
+  \mat{\Lambda}_0=\begin{bmatrix}
+    \mat{R}_0^\top\diag(\sigma_t^{-2},\sigma_t^{-2},\sigma_y^{-2})\,\mat{R}_0 & \mat{0}\\
+    \mat{0} & \sigma_p^{-2}\mat{I}
+  \end{bmatrix},
+  \label{eq:gauge-prior}
+\end{equation}
+since a world-frame rotation error $\delta\vect{\theta}_\W$ and the body-frame tangent
+satisfy $\delta\vect{\theta}_\W=\mat{R}_0\,\delta\vect{\phi}$. The translation block is
+isotropic and needs no rotation.
+\assume{Gauge prior sigmas: tilt $\sigma_t=1$\,rad (weak), yaw $\sigma_y=10^{-6}$\,rad,
+position $\sigma_p=10^{-6}$\,m.}
 
 \section{Residuals, noise and robust losses}
 \label{sec:residual-notation}

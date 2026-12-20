@@ -28,6 +28,10 @@ vendors its own pybind11. \open{Check at the first build whether factors built i
 the extension can be added to a factor graph from Python. If they
 can, expose the factors directly. If not, the extension builds and solves the
 Route~2 and IMU graphs internally and returns the knot arrays.}
+Until profiling shows a need, factors are \texttt{gtsam.CustomFactor} wrappers around
+the NumPy reference (fitting 3\,s of data took 2.6\,s, about 100\,s for a 2-minute
+walk). The first C++ port is planned together with \texttt{SplinePointPlaneFactor},
+the heaviest load, and settles the question above.
 
 \section{GTSAM mapping}
 \begin{center}
