@@ -156,9 +156,17 @@ def voxel_subsample(x: Float64[np.ndarray, "N 3"], voxel_m: float, max_points: i
 
 
 def write_previews(
-    session: Path, out_dir: Path, name: str, static_s: float, max_points: int = 400_000
+    session: Path,
+    out_dir: Path,
+    name: str,
+    static_s: float,
+    max_points: int = 400_000,
+    voxel_m: float | None = None,
 ) -> list[Path]:
-    """Write the static-start and walk figures of one recording; returns their paths."""
+    """Write the static-start and walk figures of one recording; returns their paths.
+
+    ``voxel_m`` is the walk figure's thinning voxel (m); default 4 cm indoors, 10 cm outdoors.
+    """
     out_dir.mkdir(parents=True, exist_ok=True)
     d = _load(session)
     t = d["t_ns"]
@@ -180,7 +188,8 @@ def write_previews(
     )
     written.append(p1)
 
-    sel = voxel_subsample(x_w, 0.04 if indoor else 0.1, max_points)
+    vox = voxel_m if voxel_m is not None else (0.04 if indoor else 0.1)
+    sel = voxel_subsample(x_w, vox, max_points)
     tr = load_trajectory(session / "truth" / "trajectory.npz")
     tt = np.arange(int(t[0]), int(t[-1]), 20_000_000, dtype=np.int64)
     st = evaluate(tr.spline, tt + tr.delta_lb_ns)
@@ -192,7 +201,7 @@ def write_previews(
         x_w[sel],
         sf[sel],
         path,
-        f"{name}: {dur:.0f} s walk, {t.shape[0]} returns (one per voxel shown), path in black",
+        f"{name}: {dur:.0f} s walk, {t.shape[0]} returns, one per {vox * 100:.0f} cm voxel shown",
         indoor,
     )
     written.append(p2)
