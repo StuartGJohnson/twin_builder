@@ -38,6 +38,9 @@ class FitConfig:
     pose_translation_sigma_m: float
     max_iterations: int
     relative_error_tol: float
+    smooth_rot_sigma_rad_s2: float
+    smooth_acc_sigma_m_s2: float
+    imu_gap_flag_s: float
 
 
 @dataclass(frozen=True)

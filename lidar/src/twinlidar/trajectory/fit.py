@@ -14,6 +14,7 @@ from twinlidar.trajectory.config import TrajectoryConfig
 from twinlidar.trajectory.factors import (
     add_bias_random_walk,
     add_imu_factors,
+    add_knot_smoothness,
     bias_from_values,
     group_samples,
     insert_bias,
@@ -53,6 +54,10 @@ class FitResult:
         iterations: Levenberg-Marquardt iterations.
         imu_used: IMU samples inside the spline interval; others are ignored, and
             all are ignored if fewer than two are inside.
+        imu_gaps_ns: stretches of the fitted interval [t_start, t_end) longer than
+            ``cfg.fit.imu_gap_flag_s`` with no IMU sample used, as (start, end) ns,
+            shape (K, 2); uncovered ends count. Only the smoothness prior bridges them.
+        flags: ``"imu_gap"`` if any such gap exists (sec:spline-fit, for the health report).
     """
 
     spline: Spline
@@ -61,6 +66,28 @@ class FitResult:
     final_error: float
     iterations: int
     imu_used: int
+    imu_gaps_ns: Int64[np.ndarray, "K 2"]
+    flags: tuple[str, ...]
+
+
+def imu_gaps(
+    t_start_ns: int, t_end_ns: int, imu_t_ns: Int64[np.ndarray, " M"], min_gap_s: float
+) -> Int64[np.ndarray, "K 2"]:
+    """Stretches of [t_start, t_end) longer than ``min_gap_s`` without IMU samples.
+
+    Args:
+        t_start_ns: start of the interval (ns).
+        t_end_ns: end of the interval (ns).
+        imu_t_ns: sorted IMU times inside the interval (ns), shape (M,).
+        min_gap_s: report gaps strictly longer than this (s).
+
+    Returns:
+        (start, end) pairs (ns), shape (K, 2): consecutive samples, or an interval
+        end and the nearest sample (the whole interval if there are no samples).
+    """
+    edges = np.r_[np.int64(t_start_ns), np.asarray(imu_t_ns, dtype=np.int64), np.int64(t_end_ns)]
+    long = np.diff(edges) > round(min_gap_s * 1e9)
+    return np.stack([edges[:-1][long], edges[1:][long]], axis=-1).astype(np.int64)
 
 
 def fit_grid(t_first_ns: int, t_last_ns: int, dt_ns: int) -> tuple[int, int]:
@@ -104,8 +131,10 @@ def fit_to_poses(
     """Fit a spline to poses T_s of B in W at times tau_s, with IMU terms (sec:spline-fit).
 
     Minimises sum_s ||Log(T_WB(tau_s)^-1 T_s)||^2_{Sigma_s} + sum_m (||r_g||^2 + ||r_a||^2)
-    plus the bias random walk, by Levenberg-Marquardt from knots set to the nearest
-    sample pose. The poses define the gauge, so no gauge prior is added.
+    plus the bias random walk and the knot smoothness prior (eq:knot-smooth, always
+    added), by Levenberg-Marquardt from knots set to the nearest sample pose. The
+    poses define the gauge, so no gauge prior is added. IMU gaps longer than
+    ``cfg.fit.imu_gap_flag_s`` are reported (sec:spline-fit, Details of the fit).
 
     Args:
         t_ns: sample times (ns, IMU clock), strictly increasing, shape (M,).
@@ -150,14 +179,19 @@ def fit_to_poses(
     insert_spline(values, spline0)
     for g in group_samples(spline0, t):
         graph.add(spline_pose_factor(spline0, g, t, ps, w))
+    add_knot_smoothness(
+        graph, spline0, cfg.fit.smooth_rot_sigma_rad_s2, cfg.fit.smooth_acc_sigma_m_s2
+    )
 
     imu_used = 0
+    imu_t_used = np.zeros(0, dtype=np.int64)
     bias0 = BiasKnots(t0_ns=int(t[0]), dt_ns=1, gyro=np.zeros((0, 3)), acc=np.zeros((0, 3)))
     if imu is not None:
         ti = np.asarray(imu.t_ns, dtype=np.int64)
         keep = (ti >= spline0.t_start_ns) & (ti < spline0.t_end_ns)
         imu_used = int(np.count_nonzero(keep))
         if imu_used >= 2:
+            imu_t_used = ti[keep]
             bdt_ns = round(cfg.knots.bias_dt_s * 1e9)
             b0 = int(ti[keep][0]) if bias_t0_ns is None else int(bias_t0_ns)
             if b0 > int(ti[keep][0]):
@@ -192,6 +226,7 @@ def fit_to_poses(
     initial_error = float(graph.error(values))
     result = optimizer.optimize()
     bias = bias_from_values(result, bias0) if bias0.n_knots else bias0
+    gaps = imu_gaps(spline0.t_start_ns, spline0.t_end_ns, imu_t_used, cfg.fit.imu_gap_flag_s)
     return FitResult(
         spline=spline_from_values(result, spline0),
         bias=bias,
@@ -199,4 +234,6 @@ def fit_to_poses(
         final_error=float(graph.error(result)),
         iterations=int(optimizer.iterations()),
         imu_used=imu_used,
+        imu_gaps_ns=gaps,
+        flags=("imu_gap",) if gaps.shape[0] else (),
     )

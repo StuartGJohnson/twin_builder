@@ -3,6 +3,7 @@
 * :func:`world_point`: eq:point-world-spline with the Jacobians of sec:point-jacobians.
 * :func:`gyro_residual`, :func:`accel_residual`: eq:gyro-residual, eq:acc-residual.
 * :func:`pose_residual`: the pose term of sec:spline-fit, Log(T_WB(tau)^-1 T_s).
+* :func:`knot_smoothness_residual`: second differences of knots, eq:knot-smooth.
 
 All functions are vectorised over samples. Jacobians are with respect to right
 perturbations (eq:right-perturbation), tangent ordered rotation first, matching
@@ -24,6 +25,8 @@ from twinlidar.conventions import (
     se3_inverse,
     se3_log,
     se3_right_jacobian_inverse,
+    so3_log,
+    so3_right_jacobian_inverse,
 )
 from twinlidar.trajectory.spline import Spline, evaluate_with_jacobians
 
@@ -228,3 +231,48 @@ def pose_residual(
     rt = np.swapaxes(st.r, -1, -2)
     xi_t = np.concatenate([jac.rot, np.einsum("mab,mkbc->mkac", rt, jac.p)], axis=2)
     return PoseResidual(e, jac.knots, np.einsum("mab,mkbc->mkac", d_e, xi_t))
+
+
+@dataclass(frozen=True)
+class SmoothnessResidual:
+    """Knot smoothness residuals of M knot triples (eq:knot-smooth).
+
+    Attributes:
+        r: residuals [rotation (rad); position (m)], shape (M, 6).
+        d_knots: d r / d xi of knots k-1, k, k+1, shape (M, 3, 6, 6).
+    """
+
+    r: Float64[np.ndarray, "M 6"]
+    d_knots: Float64[np.ndarray, "M 3 6 6"]
+
+
+def knot_smoothness_residual(
+    r: Float64[np.ndarray, "M 3 3 3"], p: Float64[np.ndarray, "M 3 3"]
+) -> SmoothnessResidual:
+    """eq:knot-smooth for triples of consecutive knots (k-1, k, k+1).
+
+    r_s = [Log(R_{k-1}^T R_k) - Log(R_k^T R_{k+1}); p_{k+1} - 2 p_k + p_{k-1}].
+    For phi = Log(R_a^T R_b), d phi = J_r^-1(phi) (delta_b - Exp(phi)^T delta_a)
+    (sec:point-jacobians); a knot's rho moves its position by R_m rho.
+
+    Args:
+        r: knot rotations R_WB, shape (M, 3, 3, 3).
+        p: knot positions (m, W), shape (M, 3, 3).
+    """
+    r = np.asarray(r, dtype=np.float64)
+    p = np.asarray(p, dtype=np.float64)
+    rel = np.swapaxes(r[:, :-1], -1, -2) @ r[:, 1:]  # (M, 2, 3, 3): Exp(phi_a), Exp(phi_b)
+    phi = so3_log(rel)
+    jinv = so3_right_jacobian_inverse(phi)
+    d_a = -jinv @ np.swapaxes(rel, -1, -2)  # d phi / d delta of the first knot of the pair
+    m = r.shape[0]
+    d = np.zeros((m, 3, 6, 6))
+    # rotation rows: phi_a (knots 0, 1) minus phi_b (knots 1, 2)
+    d[:, 0, :3, :3] = d_a[:, 0]
+    d[:, 1, :3, :3] = jinv[:, 0] - d_a[:, 1]
+    d[:, 2, :3, :3] = -jinv[:, 1]
+    # position rows: weights (1, -2, 1)
+    for i, c in enumerate((1.0, -2.0, 1.0)):
+        d[:, i, 3:, 3:] = c * r[:, i]
+    res = np.concatenate([phi[:, 0] - phi[:, 1], p[:, 2] - 2.0 * p[:, 1] + p[:, 0]], axis=-1)
+    return SmoothnessResidual(res, d)

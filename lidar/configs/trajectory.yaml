@@ -14,17 +14,19 @@ imu_noise:              # [A] sec:imu-residuals, default noise parameters
   acc_bias_walk: 1.0e-3         # m s^-3 Hz^-1/2
 
 priors:
-  # Gauge prior on knot 0, sec:gauge: "large" variance on roll/pitch, "very small"
-  # on yaw and position. Applied about world axes (see trajectory/factors.py).
-  gauge_tilt_sigma_rad: 1.0     # [I] large
-  gauge_yaw_sigma_rad: 1.0e-6   # [I] very small
-  gauge_position_sigma_m: 1.0e-6  # [I] very small
+  # Gauge prior on knot 0, about world axes (sec:gauge, eq:gauge-prior).
+  gauge_tilt_sigma_rad: 1.0       # [A] sigma_t (weak)
+  gauge_yaw_sigma_rad: 1.0e-6     # [A] sigma_y
+  gauge_position_sigma_m: 1.0e-6  # [A] sigma_p
   extrinsic_rotation_sigma_deg: 0.5   # [S] sec:extrinsic
   extrinsic_translation_sigma_m: 0.005  # [S] sec:extrinsic
   clock_offset_sigma_s: 0.005   # [S] sec:clock-model
 
-fit:                    # fit_to_poses, sec:spline-fit
-  pose_rotation_sigma_rad: 0.01   # [I] default Sigma_s when the caller gives none
-  pose_translation_sigma_m: 0.01  # [I]
-  max_iterations: 50              # [I] Levenberg-Marquardt
-  relative_error_tol: 1.0e-10     # [I]
+fit:                    # fit_to_poses, sec:spline-fit, "Details of the fit"
+  pose_rotation_sigma_rad: 0.01   # [S] default Sigma_s when the caller gives none
+  pose_translation_sigma_m: 0.01  # [S]
+  max_iterations: 50              # [S] Levenberg-Marquardt
+  relative_error_tol: 1.0e-10     # [S]
+  smooth_rot_sigma_rad_s2: 20.0   # [S] sigma_alpha of eq:knot-smooth
+  smooth_acc_sigma_m_s2: 20.0     # [S] sigma_acc of eq:knot-smooth
+  imu_gap_flag_s: 0.2             # [S] IMU gaps longer than this are reported

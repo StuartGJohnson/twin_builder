@@ -27,6 +27,7 @@ from twinlidar.trajectory.residuals import (
     BiasKnots,
     accel_residual,
     gyro_residual,
+    knot_smoothness_residual,
     pose_residual,
 )
 from twinlidar.trajectory.spline import Spline, segment
@@ -328,13 +329,58 @@ def spline_pose_factor(
     return gtsam.CustomFactor(gtsam.noiseModel.Unit.Create(6 * t.shape[0]), knot_keys, error)
 
 
+# --- knot smoothness (eq:knot-smooth) ----------------------------------------------------
+
+
+def knot_smoothness_factor(
+    k: int, dt_s: float, sigma_rot_rad_s2: float, sigma_acc_m_s2: float
+) -> Any:  # Any: gtsam.CustomFactor
+    """Smoothness prior on knots k-1, k, k+1 (eq:knot-smooth).
+
+    Sigma_s = diag(sigma_alpha^2 dt^4 I, sigma_acc^2 dt^4 I).
+
+    Args:
+        k: the middle knot (1 .. N-2).
+        dt_s: knot spacing (s).
+        sigma_rot_rad_s2: sigma_alpha (rad/s^2).
+        sigma_acc_m_s2: sigma_acc (m/s^2).
+    """
+    gtsam = _libs.gtsam()
+    keys = [pose_key(k - 1), pose_key(k), pose_key(k + 1)]
+    dt2 = dt_s * dt_s
+
+    def error(_: Any, values: Any, jacobians: Any) -> np.ndarray:  # Any: GTSAM callback
+        r, p = _poses(values, keys)
+        res = knot_smoothness_residual(r[None], p[None])
+        if jacobians is not None:
+            for i in range(3):
+                jacobians[i] = res.d_knots[0, i]
+        return res.r[0]
+
+    sig = np.r_[np.full(3, sigma_rot_rad_s2 * dt2), np.full(3, sigma_acc_m_s2 * dt2)]
+    return gtsam.CustomFactor(gtsam.noiseModel.Diagonal.Sigmas(sig), keys, error)
+
+
+def add_knot_smoothness(
+    graph: Any,  # Any: gtsam.NonlinearFactorGraph
+    spline: Spline,
+    sigma_rot_rad_s2: float,
+    sigma_acc_m_s2: float,
+) -> None:
+    """Add eq:knot-smooth for every interior knot k = 1 .. N-2 of ``spline``'s grid."""
+    dt_s = spline.dt_ns * 1e-9
+    for k in range(1, spline.n_knots - 1):
+        graph.add(knot_smoothness_factor(k, dt_s, sigma_rot_rad_s2, sigma_acc_m_s2))
+
+
 # --- priors (Chapter 4, Priors) -------------------------------------------------------------
 
 
 def gauge_prior(
     t_wb0: Float64[np.ndarray, "4 4"], priors: PriorsConfig, key: int | None = None
 ) -> Any:  # Any: gtsam.PriorFactorPose3
-    """Gauge prior on knot 0 (sec:gauge): position and yaw pinned, roll and pitch loose.
+    """Gauge prior on knot 0 (sec:gauge, eq:gauge-prior): position and yaw pinned,
+    roll and pitch loose.
 
     Roll, pitch and yaw are rotations about the *world* axes: a right perturbation
     delta of the knot rotates it by R0 delta in W. The information is therefore

@@ -20,6 +20,7 @@ from twinlidar.trajectory import (
     evaluate,
     evaluate_with_jacobians,
     gyro_residual,
+    knot_smoothness_residual,
     knots_from_poses,
     pose_residual,
     world_point,
@@ -197,3 +198,27 @@ def test_segment_with_fractional_offset() -> None:
     k, u = __import__("twinlidar.trajectory", fromlist=["segment"]).segment(sp, t, 1.5e-9)
     assert int(k[0]) == 2
     np.testing.assert_allclose(u, 0.5 / sp.dt_ns, atol=1e-12)
+
+
+@pytest.mark.parametrize("step", STEPS)
+def test_knot_smoothness_jacobians(step: float) -> None:
+    """eq:knot-smooth: both relative rotations of the triple at the given angle."""
+    sp = _spline(step, seed=8, n=5)
+    k = np.array([1, 2, 3])
+    idx = k[:, None] + np.arange(-1, 2)
+    out = knot_smoothness_residual(sp.r[idx], sp.p[idx])
+    phi_a = so3_log(np.swapaxes(sp.r[idx[:, 0]], 1, 2) @ sp.r[idx[:, 1]])
+    phi_b = so3_log(np.swapaxes(sp.r[idx[:, 1]], 1, 2) @ sp.r[idx[:, 2]])
+    np.testing.assert_allclose(out.r[:, :3], phi_a - phi_b, atol=1e-15)
+    for i in range(3):
+        for row in range(k.shape[0]):
+            m = int(idx[row, i])
+
+            def res(d: np.ndarray, m: int = m) -> np.ndarray:
+                s = _perturbed(sp, m, d)
+                return knot_smoothness_residual(s.r[idx], s.p[idx]).r
+
+            num = _fd(res, 6)[row]
+            np.testing.assert_allclose(
+                out.d_knots[row, i], num, atol=1e-7 * (1 + np.abs(num).max())
+            )
