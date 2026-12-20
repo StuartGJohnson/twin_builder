@@ -97,22 +97,22 @@ the need, and keep the Python version as the test oracle.
 
 ## Working with the owner
 
-- One pipeline stage per branch and pull request, in spec order.
+- Pipeline stages are implemented in spec order, one coding session at a time.
 
 ## Branch workflow
 
-- Stage branches are `lidar-<stage>`. Conventions and ingest share the existing
-  branch `lidar-ingest`; later stages get their own (e.g. `lidar-init`).
+- Work directly on `master`. Feature branches are not required; use one only for a
+  concrete reason (e.g. a risky experiment), and say why.
 - The owner pushes spec updates to `master` on GitHub. When asked to pick them up:
-  1. Commit the current work on the stage branch first, even if tests fail; the
-     commit message says which tests fail and why.
+  1. Commit the current work first, even if tests fail; the commit message says
+     which tests fail and why.
   2. The owner runs `git fetch origin` (the SSH key needs their agent), then
-     merge `origin/master` into the stage branch. Never rebase a shared branch.
+     merge `origin/master` into the local `master`. Never rebase pushed commits.
   3. Do not resolve conflicts in `design_docs/`: abort or leave them, and report
      the conflicting files. Conflicts in `lidar/` code may be resolved.
   4. Read `git diff <last merged master commit>..origin/master -- design_docs/` and
      update code, configs and tests to match; report anything still at odds.
-- Commit only when asked; never push, and never merge into `master`.
+- Commit only when asked; never push.
 - Never commit files you did not create (stray CSVs, scripts, other packages).
 - Shell commands for the owner: one at a time, read-only checks first.
 - Report results with numbers (metrics from spec Chapter 11), not adjectives.

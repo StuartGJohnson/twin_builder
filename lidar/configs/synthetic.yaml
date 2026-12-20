@@ -1,0 +1,95 @@
+# Synthetic data generator defaults (spec Chapter 12, implementation box "synthetic data").
+# Values marked [A] are spec \assume{} items; [M] were measured on the reference bag
+# 20261213_135323_test; [I] are implementation choices the spec leaves open; [P] are
+# placeholders the spec names as such (sec:synthetic, Scan pattern).
+
+seed: 0
+scene: room                 # room | corridor | clutter | outdoor (sec:synthetic, Scenes)
+duration_s: 60.0            # ground-truth span, including the static start
+t0_ns: 1797000000000000000  # host time of the first sample (late 2026)
+
+rig:                        # sec:synthetic, Field of view and mounting
+  mount: tilted             # dome_up | tilted
+  height_m: 1.3             # sensor height above the floor (dome up 1.0-1.4, tilted 1.0-1.6)
+
+operator:                   # sec:synthetic, Fault injection (operator)
+  enabled: false
+  axis_mast: false          # add a mast directly above the dome (sec:eval-body variant)
+  sway_m: 0.05              # body sway relative to the rig, amplitude
+  sway_deg: 5.0
+  sway_max_hz: 1.0
+
+motion:                     # sec:synthetic, Trajectories
+  knot_dt_s: 0.05           # truth spline knot spacing
+  static_start_s: 1.0       # [I] held still first (sec:static-start needs >= 0.5 s)
+  speed_m_s: 0.6            # [I] walking speed along the loop
+  ramp_s: 1.5               # [I] speed ramps up from rest over this time
+  random_max_hz: 3.0        # band-limited random motion below this frequency
+  random_pos_m: 0.03        # [I] RMS of the random position wobble
+  random_rot_deg: 4.0       # [I] RMS of the random rotation wobble
+  bob_hz: 1.8               # walking bob
+  bob_m: 0.02
+  turn_rate_deg_s: 180.0    # peak rate of the occasional fast turns
+  turn_angle_deg: 90.0      # [I] each fast turn looks aside by this and back
+  turn_every_s: 15.0        # [I] one fast turn per interval, after the static start
+
+scan:                       # sec:synthetic, Scan pattern; eq:l2-geometry
+  point_rate_hz: 64000.0    # real time
+  packet_size: 300
+  packets_per_cloud: 18     # cloud_scan_num (sec:point-time)
+  horizontal_rev_s: 5.55    # product page; the reference bag gives 4.35 (see README)
+  alpha_start_deg: 3.0      # [M] mirror angle of a packet's first return
+  alpha_step_deg: 0.592     # [M] mirror angle step per return (~180 deg per packet)
+  increment_overshoot_max: 0.02  # [I][M] time_increment overshoot, uniform in [0, this]
+  beta_rad: 0.0             # [P] mirror tilt beta
+  xi_rad: 0.0               # [P] mirror tilt xi
+  d_a_m: 0.0                # [P] axis offset d_a
+  d_b_m: 0.0                # [P] axis offset d_b
+  range_scale: 1.0          # [P] s_r
+  range_bias_mm: 0.0        # [P] b_r
+
+returns:                    # sec:synthetic, Sensor synthesis; sec:noise
+  sigma_r_m: 0.01           # [A] range noise
+  sigma_perp_rad: 1.5e-3    # [A] pointing noise
+  max_range_high_m: 30.0    # at reflectivity 0.9 (product page)
+  max_range_low_m: 15.0     # at reflectivity 0.1 (product page)
+  footprint_rad: 1.5e-3     # [I] beam radius used for mixed returns at depth edges
+  mixed_jump_m: 0.05        # [I] sub-ray range spread that makes a mixed return
+  intensity_ref_m: 5.0      # [I] intensity = 255 rho cos(gamma) (ref / r)^2, clipped
+
+imu:                        # eq:acc-model, eq:gyro-model; Chapter 4 noise table
+  rate_hz: 250.0            # [M] spec assumes 200 Hz until measured; measured 250 Hz
+  gyro_noise_density: 1.0e-3   # rad s^-1 Hz^-1/2
+  acc_noise_density: 1.0e-2    # m s^-2 Hz^-1/2
+  gyro_bias_walk: 1.0e-4       # rad s^-2 Hz^-1/2
+  acc_bias_walk: 1.0e-3        # m s^-3 Hz^-1/2
+  gyro_bias0: [0.0, 0.0004, 0.006]  # [M] rad/s, reference bag at rest
+  acc_bias0: [0.0, 0.0, 0.0]        # m/s^2
+  bias_knot_dt_s: 1.0       # bias knots (sec:imu-residuals, Biases)
+  gravity_m_s2: 9.80665
+
+extrinsic:
+  p_BL_m: [0.007698, 0.014655, -0.00667]  # eq:extrinsic
+
+faults:                     # sec:synthetic, Fault injection
+  clock_offset_s: 0.0       # delta_LB (e.g. 0.003)
+  hardware_clock: false     # stamps on a clock running at 1/scale of real time
+  hardware_scale: 2.0       # host seconds per hardware second
+  hardware_behind_s: 0.3    # hardware clock starts this far behind host time
+  transport: false          # receive times = true time + exponential delay + stalls
+  delay_mean_s: 1.0e-3
+  stall_probability: 2.0e-3
+  stall_min_s: 0.010
+  stall_max_s: 0.050
+  packet_gaps_s: []         # start times (s after the first sample) of dropped-packet gaps
+  packet_gap_s: 0.1
+  ghost: false
+  ghost_start_s: 30.0
+  ghost_duration_s: 2.0
+  ghost_offset_m: [0.1, 0.5]
+  ghost_rotation_deg: [2.0, 10.0]
+  moving_object: false      # a box crossing the room (room and clutter scenes)
+  moving_speed_m_s: 0.5
+
+output:
+  bag: true                 # write an MCAP bag in the driver's message layout

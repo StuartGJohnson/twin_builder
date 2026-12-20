@@ -49,6 +49,32 @@ def _imu_calib(args: argparse.Namespace) -> int:
     return 0
 
 
+def _synthetic(args: argparse.Namespace) -> int:
+    import dataclasses
+
+    from twinlidar.synthetic import load_synthetic_config, run_synthetic
+
+    cfg = load_synthetic_config(args.config)
+    if args.scene is not None:
+        cfg = dataclasses.replace(cfg, scene=args.scene)
+    if args.seed is not None:
+        cfg = dataclasses.replace(cfg, seed=args.seed)
+    res = run_synthetic(cfg, args.out_dir)
+    print(f"synthetic -> {res.out_dir}")
+    print(f"  scene {cfg.scene}, mount {cfg.rig.mount}, {cfg.duration_s:.0f} s, seed {cfg.seed}")
+    print(
+        f"  rays {res.n_rays}, returns {res.n_returns}, stored points {res.n_points}, "
+        f"clouds {res.n_clouds}, imu {res.n_imu}"
+    )
+    print("  returns by label: " + ", ".join(f"{k} {v}" for k, v in res.label_counts.items()))
+    if args.preview is not None:
+        from twinlidar.synthetic.preview import write_previews
+
+        for p in write_previews(args.out_dir, args.preview, cfg.scene, cfg.motion.static_start_s):
+            print(f"  preview {p}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Entry point of the ``twinlidar`` command."""
     parser = argparse.ArgumentParser(prog="twinlidar")
@@ -73,6 +99,16 @@ def main(argv: list[str] | None = None) -> int:
     p_cal.add_argument("--out", type=Path, required=True, help="calibration YAML to write")
     p_cal.add_argument("--serial", required=True, help="serial number of the IMU unit")
     p_cal.add_argument("--config", type=Path, default=None)
+    p_syn = sub.add_parser(
+        "synthetic", help="synthetic recording with ground truth (spec Chapter 12)"
+    )
+    p_syn.add_argument("out_dir", type=Path)
+    p_syn.add_argument("--config", type=Path, default=None)
+    p_syn.add_argument("--scene", choices=["room", "corridor", "clutter", "outdoor"], default=None)
+    p_syn.add_argument("--seed", type=int, default=None)
+    p_syn.add_argument(
+        "--preview", type=Path, default=None, help="directory for preview PNGs (optional)"
+    )
     args = parser.parse_args(argv)
 
     if not args.skip_env_check:
@@ -83,6 +119,8 @@ def main(argv: list[str] | None = None) -> int:
         return _ingest(args)
     if args.stage == "imu-calib":
         return _imu_calib(args)
+    if args.stage == "synthetic":
+        return _synthetic(args)
     parser.error(f"unknown stage {args.stage}")
     return 2
 

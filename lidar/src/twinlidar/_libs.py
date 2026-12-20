@@ -58,3 +58,8 @@ def yaml_safe() -> Any:  # Any: ruamel.yaml's load/dump are untyped
     from ruamel.yaml import YAML
 
     return YAML(typ="safe")
+
+
+def open3d() -> Any:  # Any: Open3D's compiled module ships no usable type stubs
+    """The ``open3d`` module (ray casting, sec:synthetic)."""
+    return importlib.import_module("open3d")
