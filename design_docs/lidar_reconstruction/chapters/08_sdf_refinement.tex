@@ -1,8 +1,8 @@
-\chapter{Route 3: neural signed distance field}
-\label{ch:route3}
+\chapter{SDF refinement: neural signed distance field}
+\label{ch:sdf-refinement}
 
-Route~3 represents the scene as a signed distance function $f:\R^3\to\R$ and
-optimises it jointly with a correction to the Route~2 trajectory. It handles curved,
+SDF refinement represents the scene as a signed distance function $f:\R^3\to\R$ and
+optimises it jointly with a correction to the plane-refinement trajectory. It handles curved,
 cluttered and natural surfaces that planes cannot, uses free space directly as a
 smooth loss, and yields a watertight mesh. The representation follows PIN-SLAM's
 neural points \citep{pan2024pinslam}; the code of PIN-SLAM is MIT-licensed and may
@@ -17,7 +17,7 @@ The map is a set of neural points $\{(\vect{m}_j,\mat{Q}_j,\vect{z}_j,h_j,c_j)\}
 position $\vect{m}_j\in\R^3$ in $\W$, orientation $\mat{Q}_j\in\SO$ (identity at
 creation), feature $\vect{z}_j\in\R^F$ ($F=8$, initialised to zero), home segment
 $h_j$, and observation count $c_j$. Points are created on a voxel grid of spacing
-$v_n$: one point per voxel that contains Route~2 returns, at their mean. Points are
+$v_n$: one point per voxel that contains plane-refinement returns, at their mean. Points are
 indexed by a spatial hash on the same grid.
 \assume{$v_n=0.15$\,m balances detail against memory for indoor scenes; outdoor
 scenes may use 0.3\,m.}
@@ -82,7 +82,7 @@ other rays pass through incurs $L_\text{free}$ from each of them.
 
 \section{Trajectory correction}
 \label{sec:sdf-poses}
-The Route~2 knots are fixed references $(\mat{R}_k^{(2)},\vect{p}_k^{(2)})$; Route~3
+The plane-refinement knots are fixed references $(\mat{R}_k^{(2)},\vect{p}_k^{(2)})$; SDF refinement
 optimises small corrections $\vect{\zeta}_k=[\vect{\zeta}_{\phi};\vect{\zeta}_{\rho}]\in\R^6$:
 \begin{equation}
   \mat{R}_k=\mat{R}_k^{(2)}\Exp(\vect{\zeta}_{\phi,k}),\qquad
@@ -113,9 +113,9 @@ recording of a scene type and then frozen; only features and poses are optimised
 This is faster, more stable, prevents the decoder from absorbing pose error, and
 gives multiple sessions a common decoder.
 
-\paragraph{Non-planar-only mode.} Rays whose returns Route~2 labelled planar inliers
-can be excluded, so that Route~3 models only non-planar regions; the planes of
-Route~2 represent the rest (hybrid output).
+\paragraph{Non-planar-only mode.} Rays whose returns plane refinement labelled planar inliers
+can be excluded, so that SDF refinement models only non-planar regions; the planes of
+plane refinement represent the rest (hybrid output).
 
 \section{Segment moves and merging}
 \label{sec:segment-moves}
@@ -131,8 +131,8 @@ For debugging and as a baseline, $f$ may instead be a sparse voxel grid of SDF v
 at 0.05\,m corners with trilinear interpolation, trained with the same losses and no
 decoder. It needs more memory and gives less smoothing, but has no learned component.
 
-\begin{implbox}[Route 3]
-\textbf{Input:} Route~2 output (spline, returns with labels, planes). \textbf{Output:}
+\begin{implbox}[SDF refinement]
+\textbf{Input:} plane-refinement output (spline, returns with labels, planes). \textbf{Output:}
 neural-point map and decoder, corrected spline, per-point observation counts.\\[2pt]
 \textbf{Stack:} PyTorch; spline and IMU terms ported from \cref{ch:trajectory};
 neighbour search by spatial hash on the GPU; PIN-SLAM code as a reference

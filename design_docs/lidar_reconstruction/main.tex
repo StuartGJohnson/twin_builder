@@ -19,7 +19,7 @@ a 3D scene model directly from per-point timestamped lidar returns and IMU data
 recorded with a Unitree L2. The scene surface and a continuous-time trajectory
 are estimated jointly against every raw return, rather than accumulating points
 from a frame-based odometry. Two surface models share one trajectory model:
-local planes (Route~2) and a neural signed distance field (Route~3).
+local planes (plane refinement) and a neural signed distance field (SDF refinement).
 Each chapter ends with an implementation box (inputs, outputs, parameters, tests)
 intended for direct use by an implementer. Assumptions are marked
 \textcolor{Bittersweet}{\textbf{[A$n$]}} and open questions
@@ -34,8 +34,8 @@ intended for direct use by an implementer. Assumptions are marked
 \input{chapters/04_trajectory}
 \input{chapters/05_initialisation}
 \input{chapters/06_consistency}
-\input{chapters/07_route2_planes}
-\input{chapters/08_route3_sdf}
+\input{chapters/07_plane_refinement}
+\input{chapters/08_sdf_refinement}
 \input{chapters/09_multisession}
 \input{chapters/10_meshing}
 \input{chapters/11_evaluation}

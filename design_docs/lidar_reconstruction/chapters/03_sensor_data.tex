@@ -248,7 +248,7 @@ Against a surface with unit normal $\vect{n}$, the variance along the normal is
   \label{eq:normal-variance}
 \end{equation}
 where $\gamma_i$ is the incidence angle. This weights every surface residual in
-\cref{ch:route2,ch:route3}, so that grazing and distant returns count less, and it
+\cref{ch:plane-refinement,ch:sdf-refinement}, so that grazing and distant returns count less, and it
 is the ``sensor model'' that keeps scattering effects out of the surface model.
 Initial values: $\sigma_r=1$\,cm, $\sigma_\perp=1.5$\,mrad.
 \assume{$\sigma_r=1$\,cm (from the 2\,cm accuracy figure) and $\sigma_\perp=1.5$\,mrad
@@ -447,7 +447,7 @@ $T_c=30$\,s, $P_{\min}=20$, $s_{\min}=0.7$, $f_{\max}=0.1$, $\sigma_{n,\min}=0.0
 \paragraph{Use of the mask.} Returns falling in $\mathcal{M}_c$ are dropped and
 labelled \emph{sensor-fixed}. Rays that end in the mask give no free-space evidence
 beyond the mask (the body occludes the world), so the free-space terms of
-\cref{ch:route2,ch:route3} treat those directions as unobserved. Limbs that move
+\cref{ch:plane-refinement,ch:sdf-refinement} treat those directions as unobserved. Limbs that move
 substantially relative to the sensor are not sensor-fixed; they are left to the
 dynamic-object labels of \cref{sec:fs-votes}. Straight walking without rotation is
 covered by a second, translation-based pass once a trajectory exists

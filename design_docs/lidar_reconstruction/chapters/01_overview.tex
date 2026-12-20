@@ -24,10 +24,10 @@ twice at slightly different places.
         into short segments, generate alignment hypotheses between segments,
         and select a consistent set with a robust pose graph. Repairs
         registration failures (``ghost'' surfaces).
-  \item \textbf{Route~2, plane bundle adjustment} (\cref{ch:route2}): batch
+  \item \textbf{Plane refinement, by plane bundle adjustment} (\cref{ch:plane-refinement}): batch
         refinement of the continuous trajectory against local planes,
         with IMU residuals and free-space checks.
-  \item \textbf{Route~3, neural SDF} (\cref{ch:route3}): joint optimisation of
+  \item \textbf{SDF refinement, with a neural SDF} (\cref{ch:sdf-refinement}): joint optimisation of
         a neural signed distance field and a trajectory correction, with
         free-space and eikonal terms. Used for non-planar regions or the whole scene.
   \item \textbf{Meshing} (\cref{ch:meshing}): TSDF or marching cubes on the SDF.

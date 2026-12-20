@@ -7,7 +7,7 @@ metrics.
 
 \section{Metrics without ground truth}
 \begin{description}[style=nextline]
-  \item[Surface thickness] For Route~2 planar leaf voxels, the weighted RMS distance
+  \item[Surface thickness] For plane-refinement planar leaf voxels, the weighted RMS distance
         of returns to their plane, $\sqrt{e_v/W_v}$. Report the median over voxels and
         a histogram. Target: close to $\sigma_r$ (about 1\,cm).
   \item[Free-space violation rate] Fraction of returns whose ray crosses the final
@@ -99,7 +99,7 @@ Name & Length & Purpose and tests \\
 \emph{to record: ghost walls} & any & A route on which \texttt{point\_lio\_ros2}
   produced duplicated walls; free-space violation rate, revisit consistency. \\
 \emph{to record: outdoor} & 60\,s & Terrain and vegetation; non-planar regions,
-  Route~3. \\
+  SDF refinement. \\
 \emph{to record: IMU calibration} & 2--3\,min & Six faces plus oblique poses,
   10\,s each, held still; accelerometer calibration (\cref{sec:imu-calib}). \\
 \bottomrule

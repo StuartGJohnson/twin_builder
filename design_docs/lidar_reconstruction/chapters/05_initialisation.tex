@@ -4,7 +4,7 @@
 The batch stages need a starting trajectory within a few centimetres and degrees of
 the truth. This chapter specifies a sliding-window continuous-time lidar--inertial
 odometry built from the residuals of \cref{ch:trajectory} and the plane model of
-\cref{ch:route2}. It is a reduced Route~2: the same spline, the same IMU terms, and
+\cref{ch:plane-refinement}. It is a reduced plane refinement: the same spline, the same IMU terms, and
 point-to-plane residuals against a map that grows as the window advances.
 
 The initialiser is pluggable. Its contract is: given the ingested points and IMU

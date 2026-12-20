@@ -29,7 +29,7 @@ Once imagery is available, Gaussians anchored on the SDF (as in PINGS
 with the lidar SDF as the geometry prior.
 
 \section{Asset fitting}
-Parametric structure (walls, floors, openings) fitted to the Route~2 planes, and
+Parametric structure (walls, floors, openings) fitted to the plane-refinement planes, and
 catalogue assets registered to the measured geometry with a stored fit residual. A
 poor fit keeps the measured geometry. This is a layer over the reconstruction, not a
 replacement for it.
@@ -37,4 +37,4 @@ replacement for it.
 \section{Intrinsic calibration}
 Recording raw point packets would allow refining the mirror geometry of
 \cref{sec:geometry} ($\beta$, $\xi$, axis offsets, range scale and bias) inside
-Route~2.
+plane refinement.

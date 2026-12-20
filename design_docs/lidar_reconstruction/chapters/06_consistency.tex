@@ -2,7 +2,7 @@
 \label{ch:consistency}
 
 The initialiser drifts and occasionally fails outright, producing doubled or ghost
-surfaces. Continuous refinement (\cref{ch:route2,ch:route3}) only corrects errors
+surfaces. Continuous refinement (\cref{ch:plane-refinement,ch:sdf-refinement}) only corrects errors
 within its basin of convergence, a few centimetres and degrees. This stage removes
 larger errors first, with a discrete and robust method: the recording is cut into
 short rigid segments, alignment hypotheses are generated between segments that
@@ -116,7 +116,7 @@ reported.
 
 The corrected anchors define discrete poses $\Tf{\W}{S_j}\Tf{S_j}{\B}(\tau)$ sampled
 at 20\,Hz; a spline is fitted to them with the IMU terms (\cref{sec:spline-fit}),
-which smooths the joins between segments. This spline initialises Route~2.
+which smooths the joins between segments. This spline initialises plane refinement.
 
 \begin{implbox}[global consistency]
 \textbf{Input:} initial spline, window quality, ingested points. \textbf{Output:}

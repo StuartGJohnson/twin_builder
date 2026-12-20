@@ -1,7 +1,7 @@
-\chapter{Route 2: continuous-time plane bundle adjustment}
-\label{ch:route2}
+\chapter{Plane refinement: continuous-time plane bundle adjustment}
+\label{ch:plane-refinement}
 
-Route~2 refines the whole session's spline (and the biases, clock offset and
+Plane refinement optimises the whole session's spline (and the biases, clock offset and
 extrinsic) so that every return lies on locally planar surfaces. Planes are not
 unknowns: for fixed poses the best plane of a point set has a closed form, so the
 plane can be eliminated and the cost written in terms of the poses alone, as in
@@ -22,7 +22,7 @@ $\lambda_0\le\lambda_1\le\lambda_2$ satisfying
 where $W_v=\sum_i w_i$, $\bar\sigma_v$ is the mean of $\sigma_{n,i}$ in the voxel and
 $\kappa=3$. A non-planar voxel is split into eight children and each child tested
 again; a non-planar voxel at minimum size is labelled \emph{non-planar} and left to
-Route~3. Voxels flagged by free space (\cref{sec:fs-votes}) are excluded.
+SDF refinement. Voxels flagged by free space (\cref{sec:fs-votes}) are excluded.
 
 \section{Cost}
 \label{sec:evm-cost}
@@ -41,11 +41,11 @@ eigenvalue of $\mat{A}_v$:
      =\lambda_{\min}\!\big(\mat{A}_v(\Theta)\big).
   \label{eq:evm}
 \end{equation}
-The Route~2 objective is
+The plane-refinement objective is
 \begin{equation}
   E(\Theta)=\sum_{v\ \text{planar}}\rho\big(e_v(\Theta)\big)
   +E_\text{IMU}+E_\text{bias}+E_\text{prior},
-  \label{eq:route2-objective}
+  \label{eq:plane-refinement-objective}
 \end{equation}
 with the IMU, bias-walk and prior terms of \cref{ch:trajectory}. The robust loss
 acts per voxel (Huber, scale set so that a voxel with all residuals at $2\sigma$ is
@@ -65,7 +65,7 @@ optimal $\vect{n}_v$; the term from the dependence of $\bar{\vect{x}}$ on $\vect
 proportional to $\sum_j w_j e_{v,j}=0$. $\square$
 
 \Cref{eq:evm-gradient} is exactly the gradient of the point-to-plane cost
-$\sum_i w_i e_{v,i}^2$ with the plane $(\vect{n}_v,\bar{\vect{x}}_v)$ held fixed. Route~2
+$\sum_i w_i e_{v,i}^2$ with the plane $(\vect{n}_v,\bar{\vect{x}}_v)$ held fixed. Plane refinement
 therefore uses Gauss--Newton on point-to-plane residuals with planes frozen within
 an inner solve and refitted between solves:
 \begin{equation}
@@ -127,14 +127,14 @@ transient (a moving object or a changed scene) and its returns are labelled
 partly transparent static structure; to be tuned.}
 
 \section{Solver schedule}
-\label{sec:route2-schedule}
+\label{sec:plane-refinement-schedule}
 \begin{enumerate}
   \item Coarse to fine over root voxel sizes $s_0\in\{2,\,1,\,0.5\}$\,m.
   \item At each size, \emph{outer rounds}: place all returns with the current spline,
         rebuild the adaptive map, refit planes, update weights, evaluate free-space
         votes (every second round), and re-associate.
   \item \emph{Inner solve}: three Levenberg--Marquardt iterations on
-        \cref{eq:route2-objective} with planes frozen.
+        \cref{eq:plane-refinement-objective} with planes frozen.
   \item Stop the outer rounds when the largest knot update is below 1\,mm and
         $0.01^\circ$ or after 10 rounds.
   \item Free the extrinsic and clock offset only at the finest size, and only when
@@ -147,10 +147,10 @@ partly transparent static structure; to be tuned.}
   \item Refined spline, bias knots, $\delta_{\Lf\B}$, $\Tf{\B}{\Lf}$.
   \item The final adaptive plane map (centres, normals, extents, residual RMS).
   \item Per-return labels: planar inlier, non-planar, outlier, dynamic.
-  \item All returns placed in $\W$ with the refined spline (input to meshing and Route~3).
+  \item All returns placed in $\W$ with the refined spline (input to meshing and SDF refinement).
 \end{itemize}
 
-\begin{implbox}[Route 2]
+\begin{implbox}[plane refinement]
 \textbf{Factors:} \texttt{SplinePointPlaneFactor} (four knots, optional \texttt{E},
 \texttt{D}; holds a frozen plane and a list of returns), plus the trajectory factors
 of \cref{ch:trajectory}.\\[2pt]
