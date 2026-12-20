@@ -20,8 +20,10 @@ from twinlidar.trajectory import (
     evaluate,
     evaluate_with_jacobians,
     gyro_residual,
+    imu_residuals,
     knot_smoothness_residual,
     knots_from_poses,
+    plane_residual,
     pose_residual,
     world_point,
 )
@@ -222,3 +224,51 @@ def test_knot_smoothness_jacobians(step: float) -> None:
             np.testing.assert_allclose(
                 out.d_knots[row, i], num, atol=1e-7 * (1 + np.abs(num).max())
             )
+
+
+@pytest.mark.parametrize("step", STEPS)
+@pytest.mark.parametrize("shuffle", [False, True])
+def test_plane_residual_matches_world_point(step: float, shuffle: bool) -> None:
+    """plane_residual (vector form) equals w n^T times world_point and its Jacobians,
+    for sorted and unsorted times."""
+    sp = _spline(step, seed=10, n=12)
+    rng = np.random.default_rng(11)
+    t = np.sort(rng.integers(sp.t_start_ns, sp.t_end_ns, 500)).astype(np.int64)
+    if shuffle:
+        t = rng.permutation(t)
+    x_l = rng.normal(scale=4.0, size=(500, 3))
+    t_bl = se3_exp(np.r_[rng.normal(scale=0.3, size=3), rng.normal(scale=0.05, size=3)])
+    n = rng.normal(size=(500, 3))
+    n /= np.linalg.norm(n, axis=1, keepdims=True)
+    c = rng.normal(size=(500, 3))
+    w = rng.uniform(10.0, 100.0, 500)
+    pr = plane_residual(sp, t, x_l, t_bl, n, c, w)
+    wp = world_point(sp, t, x_l, t_bl, 0.0)
+    e = w * np.einsum("ni,ni->n", n, wp.x - c)
+    d = w[:, None, None] * np.einsum("ni,nkic->nkc", n, wp.d_knots)
+    np.testing.assert_array_equal(pr.knots, wp.knots)
+    np.testing.assert_allclose(pr.e, e, rtol=1e-12, atol=1e-12 * np.abs(e).max())
+    np.testing.assert_allclose(pr.d_knots, d, rtol=1e-10, atol=1e-12 * np.abs(d).max())
+    no_jac = plane_residual(sp, t, x_l, t_bl, n, c, w, jacobians=False)
+    np.testing.assert_array_equal(no_jac.e, pr.e)
+
+
+@pytest.mark.parametrize("step", STEPS)
+def test_imu_residuals_match_separate_functions(step: float) -> None:
+    sp = _spline(step, seed=12)
+    bias = _bias(13)
+    t = _times(sp)
+    rng = np.random.default_rng(14)
+    g, a = rng.normal(size=(t.shape[0], 3)), rng.normal(size=(t.shape[0], 3))
+    both = imu_residuals(sp, bias, t, g, a, GRAVITY)
+    rg = gyro_residual(sp, bias, t, g)
+    ra = accel_residual(sp, bias, t, a, GRAVITY)
+    np.testing.assert_allclose(both.r, np.c_[rg.r, ra.r], atol=1e-12)
+    np.testing.assert_allclose(both.d_knots[:, :, :3], rg.d_knots, atol=1e-12)
+    np.testing.assert_allclose(both.d_knots[:, :, 3:], ra.d_knots, atol=1e-9)
+    np.testing.assert_allclose(both.d_bias[:, :, :3], rg.d_bias, atol=1e-15)
+    np.testing.assert_allclose(both.d_bias[:, :, 3:], ra.d_bias, atol=1e-15)
+    np.testing.assert_array_equal(both.bias_knots, rg.bias_knots)
+    plain = imu_residuals(sp, bias, t, g, a, GRAVITY, jacobians=False)
+    np.testing.assert_array_equal(plain.r, both.r)
+    np.testing.assert_array_equal(plain.knots, both.knots)

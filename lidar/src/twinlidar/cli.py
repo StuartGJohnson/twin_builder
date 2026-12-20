@@ -75,6 +75,28 @@ def _synthetic(args: argparse.Namespace) -> int:
     return 0
 
 
+def _init(args: argparse.Namespace) -> int:
+    from twinlidar.ingest import load_ingest_config
+    from twinlidar.init.config import load_init_config
+    from twinlidar.init.stage import run_init_stage
+    from twinlidar.trajectory import load_trajectory_config
+
+    cfg = load_init_config(args.config)
+    tcfg = load_trajectory_config(args.trajectory_config)
+    res = run_init_stage(args.session_dir, cfg, tcfg, load_ingest_config(args.ingest_config))
+    n = len(res.records)
+    print(f"init -> {args.session_dir / 'init'}")
+    print(f"  windows {n}, suspect {int(res.suspect.sum())}")
+    if res.pass2 is not None:
+        p2 = res.pass2
+        print(
+            f"  second pass: tested {p2.n_tested}, testable {p2.n_testable}, "
+            f"contradicted {p2.n_contradicted}, voxels added {p2.added.shape[0]}, "
+            f"re-runs {res.reruns}"
+        )
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Entry point of the ``twinlidar`` command."""
     parser = argparse.ArgumentParser(prog="twinlidar")
@@ -109,6 +131,16 @@ def main(argv: list[str] | None = None) -> int:
     p_syn.add_argument(
         "--preview", type=Path, default=None, help="directory for preview PNGs (optional)"
     )
+    p_init = sub.add_parser("init", help="initial trajectory (spec Chapter 5)")
+    p_init.add_argument("session_dir", type=Path)
+    p_init.add_argument("--config", type=Path, default=None, help="init config override")
+    p_init.add_argument("--trajectory-config", type=Path, default=None)
+    p_init.add_argument(
+        "--ingest-config",
+        type=Path,
+        default=None,
+        help="for the body-mask grid if ingest wrote none",
+    )
     args = parser.parse_args(argv)
 
     if not args.skip_env_check:
@@ -121,6 +153,8 @@ def main(argv: list[str] | None = None) -> int:
         return _imu_calib(args)
     if args.stage == "synthetic":
         return _synthetic(args)
+    if args.stage == "init":
+        return _init(args)
     parser.error(f"unknown stage {args.stage}")
     return 2
 

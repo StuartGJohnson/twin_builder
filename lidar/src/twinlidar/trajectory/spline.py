@@ -153,9 +153,19 @@ class SplineJacobians:
     a: Float64[np.ndarray, "M 4 3 6"]
 
 
+@dataclass(frozen=True)
+class PoseJacobians:
+    """The rotation and position blocks of :class:`SplineJacobians` (same conventions)."""
+
+    knots: Int64[np.ndarray, "M 4"]
+    rot: Float64[np.ndarray, "M 4 3 6"]
+    p: Float64[np.ndarray, "M 4 3 6"]
+
+
 def _evaluate(
-    spline: Spline, t_ns: Int64[np.ndarray, " M"], offset_s: float, jacobians: bool
-) -> tuple[SplineState, SplineJacobians | None]:
+    spline: Spline, t_ns: Int64[np.ndarray, " M"], offset_s: float, jacobians: str
+) -> tuple[SplineState, SplineJacobians | None, PoseJacobians | None]:
+    """Shared evaluation; ``jacobians`` is "none", "pose" (R and p only) or "all"."""
     k, u = segment(spline, t_ns, offset_s)
     m = k.shape[0]
     dt = spline.dt_ns * 1e-9
@@ -170,10 +180,15 @@ def _evaluate(
     v = np.einsum("mj,mjc->mc", dlam, d)  # eq:pos-derivatives
     a = np.einsum("mj,mjc->mc", ddlam, d)
 
-    rk = spline.r[idx]  # (M, 4, 3, 3)
-    rel = np.swapaxes(rk[:, :-1], -1, -2) @ rk[:, 1:]  # Exp(phi_j) = R_{k-2+j}^T R_{k-1+j}
-    phi = so3_log(rel)  # (M, 3, 3): phi_j in row j-1
-    r = rk[:, 0]
+    # Knot differences depend only on the segment: compute them once per segment.
+    uk, inv = np.unique(k, return_inverse=True)
+    inv = inv.ravel()
+    ridx = uk[:, None] + np.arange(-1, 3)[None, :]
+    rk_u = spline.r[ridx]  # (U, 4, 3, 3)
+    rel_u = np.swapaxes(rk_u[:, :-1], -1, -2) @ rk_u[:, 1:]  # Exp(phi_j) = R_{k-2+j}^T R_{k-1+j}
+    phi_u = so3_log(rel_u)  # (U, 3, 3): phi_j in row j-1
+    phi = phi_u[inv]
+    r = rk_u[inv, 0]
     omega = np.zeros_like(p)
     a_mats: list[np.ndarray] = []
     omega_prev: list[np.ndarray] = []  # omega^(j-1), j = 1..3
@@ -184,24 +199,18 @@ def _evaluate(
         r = r @ aj
         omega = np.einsum("mji,mj->mi", aj, omega) + dlam[:, j, None] * phi[:, j]
     state = SplineState(r=r, p=p, omega_b=omega, v=v, a=a)
-    if not jacobians:
-        return state, None
+    if jacobians == "none":
+        return state, None, None
+    full = jacobians == "all"
+    rk = rk_u[inv]  # (M, 4, 3, 3)
 
     # Position, velocity, acceleration: knot weights c_i = lambda_i - lambda_{i+1}
     # (lambda_0 = 1, lambda_4 = 0); a knot's rho moves its position by R_m rho.
     one, zero = np.ones((m, 1)), np.zeros((m, 1))
     lam_f = np.concatenate([one, lam, zero], axis=1)
-    dlam_f = np.concatenate([zero, dlam, zero], axis=1)
-    ddlam_f = np.concatenate([zero, ddlam, zero], axis=1)
     c = lam_f[:, :-1] - lam_f[:, 1:]
-    dc = dlam_f[:, :-1] - dlam_f[:, 1:]
-    ddc = ddlam_f[:, :-1] - ddlam_f[:, 1:]
     jp = np.zeros((m, 4, 3, 6))
-    jv = np.zeros((m, 4, 3, 6))
-    ja = np.zeros((m, 4, 3, 6))
     jp[..., 3:] = c[:, :, None, None] * rk
-    jv[..., 3:] = dc[:, :, None, None] * rk
-    ja[..., 3:] = ddc[:, :, None, None] * rk
 
     # Rotation (eq:rot-spline-jacobian) and angular velocity.
     # P_j = A_{j+1} ... A_3, so P_3 = I and P_0 = A_1 A_2 A_3.
@@ -210,25 +219,37 @@ def _evaluate(
     for j in (2, 1, 0):
         p_mats[j] = a_mats[j] @ p_mats[j + 1]
     jr = np.zeros((m, 4, 3, 6))
-    jw = np.zeros((m, 4, 3, 6))
+    jw = np.zeros((m, 4, 3, 6)) if full else jr[:0]
     jr[:, 0, :, :3] = np.swapaxes(p_mats[0], -1, -2)
+    # dphi_j = J_r^-1(phi_j) (delta_b - Exp(phi_j)^T delta_a), a = j-1, b = j: per segment.
+    jinv_u = so3_right_jacobian_inverse(phi_u)  # (U, 3, 3, 3)
+    da_u = -jinv_u @ np.swapaxes(rel_u, -1, -2)
     for j in range(1, 4):  # difference j joins knots j-1 and j (local indices)
         ph = phi[:, j - 1]
-        jinv = so3_right_jacobian_inverse(ph)
+        d_b = jinv_u[inv, j - 1]
+        d_a = da_u[inv, j - 1]
         # eta_j = lambda_j J_r(lambda_j phi_j) dphi_j
         n_j = lam[:, j - 1, None, None] * so3_right_jacobian(lam[:, j - 1, None] * ph)
         pt = np.swapaxes(p_mats[j], -1, -2)
         g_rot = pt @ n_j  # d epsilon / d phi_j
-        aw = np.einsum("mji,mj->mi", a_mats[j - 1], omega_prev[j - 1])  # A_j^T omega^(j-1)
-        g_om = pt @ (hat(aw) @ n_j + dlam[:, j - 1, None, None] * eye)  # d omega / d phi_j
-        # dphi_j = J_r^-1(phi_j) (delta_b - Exp(phi_j)^T delta_a), a = j-1, b = j.
-        d_b = jinv
-        d_a = -jinv @ np.swapaxes(rel[:, j - 1], -1, -2)
         jr[:, j, :, :3] += g_rot @ d_b
         jr[:, j - 1, :, :3] += g_rot @ d_a
-        jw[:, j, :, :3] += g_om @ d_b
-        jw[:, j - 1, :, :3] += g_om @ d_a
-    return state, SplineJacobians(knots=idx, rot=jr, p=jp, omega_b=jw, v=jv, a=ja)
+        if full:
+            aw = np.einsum("mji,mj->mi", a_mats[j - 1], omega_prev[j - 1])  # A_j^T omega^(j-1)
+            g_om = pt @ (hat(aw) @ n_j + dlam[:, j - 1, None, None] * eye)  # d omega / d phi_j
+            jw[:, j, :, :3] += g_om @ d_b
+            jw[:, j - 1, :, :3] += g_om @ d_a
+    if not full:
+        return state, None, PoseJacobians(knots=idx, rot=jr, p=jp)
+    dlam_f = np.concatenate([zero, dlam, zero], axis=1)
+    ddlam_f = np.concatenate([zero, ddlam, zero], axis=1)
+    dc = dlam_f[:, :-1] - dlam_f[:, 1:]
+    ddc = ddlam_f[:, :-1] - ddlam_f[:, 1:]
+    jv = np.zeros((m, 4, 3, 6))
+    ja = np.zeros((m, 4, 3, 6))
+    jv[..., 3:] = dc[:, :, None, None] * rk
+    ja[..., 3:] = ddc[:, :, None, None] * rk
+    return state, SplineJacobians(knots=idx, rot=jr, p=jp, omega_b=jw, v=jv, a=ja), None
 
 
 def evaluate(spline: Spline, t_ns: Int64[np.ndarray, " M"], offset_s: float = 0.0) -> SplineState:
@@ -237,7 +258,7 @@ def evaluate(spline: Spline, t_ns: Int64[np.ndarray, " M"], offset_s: float = 0.
     Implements eq:pos-spline, eq:pos-derivatives, eq:rot-spline and
     eq:omega-recursion. Vectorised over the M times.
     """
-    return _evaluate(spline, t_ns, offset_s, jacobians=False)[0]
+    return _evaluate(spline, t_ns, offset_s, "none")[0]
 
 
 def evaluate_with_jacobians(
@@ -249,7 +270,16 @@ def evaluate_with_jacobians(
     differentiates eq:omega-recursion: with A_j perturbed on the right by eta_j,
     d omega^(j) = A_j^T d omega^(j-1) + [A_j^T omega^(j-1)]x eta_j + lambda_j' dphi_j.
     """
-    state, jac = _evaluate(spline, t_ns, offset_s, jacobians=True)
+    state, jac, _ = _evaluate(spline, t_ns, offset_s, "all")
+    assert jac is not None
+    return state, jac
+
+
+def evaluate_with_pose_jacobians(
+    spline: Spline, t_ns: Int64[np.ndarray, " M"], offset_s: float = 0.0
+) -> tuple[SplineState, PoseJacobians]:
+    """:func:`evaluate` plus the Jacobians of R and p only (cheaper; for point residuals)."""
+    state, _, jac = _evaluate(spline, t_ns, offset_s, "pose")
     assert jac is not None
     return state, jac
 

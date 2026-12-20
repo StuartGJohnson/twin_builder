@@ -61,5 +61,11 @@ def yaml_safe() -> Any:  # Any: ruamel.yaml's load/dump are untyped
 
 
 def open3d() -> Any:  # Any: Open3D's compiled module ships no usable type stubs
-    """The ``open3d`` module (ray casting, sec:synthetic)."""
+    """The ``open3d`` module (ray casting, sec:synthetic).
+
+    GTSAM is loaded first: the Open3D wheel bundles an older ``libtbb``, and once that
+    is in the process GTSAM's import fails on a missing TBB symbol. With GTSAM's
+    (conda) TBB loaded first, both work in one process.
+    """
+    gtsam()
     return importlib.import_module("open3d")

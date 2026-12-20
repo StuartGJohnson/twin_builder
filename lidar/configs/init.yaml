@@ -1,0 +1,43 @@
+# Initialiser defaults (spec Chapter 5, implementation box "initialisation").
+# [A] spec \assume{} items; [S] values stated in the spec text; [I] implementation
+# choices the spec leaves open. Knot spacing, bias spacing and IMU noise come from
+# configs/trajectory.yaml.
+
+map:                    # sec:init-map
+  voxel_m: 0.5                  # [S] s_v
+  min_points: 10                # [S] eq:init-planarity: n >= 10
+  max_thickness_m: 0.03         # [S] sqrt(lambda_0) < 0.03 m
+  min_extent_fraction: 0.1      # [S] lambda_1 > (s_v * fraction)^2
+
+window:                 # sec:window-step
+  length_s: 1.0                 # [S] W knots covering 1 s
+  step_s: 0.25                  # [S] Delta_step
+  fixed_knots: 3                # [S] knots just older than the window, held constant
+  subsample_m: 0.1              # [S] one return per voxel (frame L) per knot interval
+  gate_first_m: 0.3             # [S] association gate, first round
+  gate_m: 0.1                   # [S] later rounds
+  huber_c: 2.0                  # [S] in units of sigma_i
+  rounds: 3                     # [S]
+  sigma_map_m: 0.01             # [S] eq:init-residual
+  sigma_r_m: 0.01               # [A] sec:noise
+  sigma_perp_rad: 1.5e-3        # [A] sec:noise
+  lm_max_iterations: 10         # [I] per round
+  seed: 0                       # [I] random choice of the subsampled return
+
+quality:                # sec:window-quality, [A] starting points
+  min_inlier_fraction: 0.5
+  max_point_rms: 2.0
+  min_degeneracy_ratio: 0.05
+  max_jump_m: 0.1
+  max_jump_deg: 2.0
+
+body_pass2:             # sec:body-pass2
+  enabled: true
+  min_delay_s: 0.2              # [A] Delta_min
+  max_delay_s: 5.0              # [A] Delta_max
+  min_testable: 30              # [A] N_min
+  min_contradicted: 0.5         # [A] e_min
+  ray_cell_m: 0.1               # [S] one ray per cell per sweep (cell in L)
+  ray_sweep_s: 0.1              # [I] the "sweep" of the subsampling (about one cloud)
+  margin_m: 0.05                # [I] m of eq:fs-violation; no surface here, so its floor
+  rerun_mask_change: 0.01       # [S] re-run windows whose masked fraction changed more

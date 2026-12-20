@@ -136,6 +136,50 @@ def so3_right_jacobian(phi: Float64[np.ndarray, "... 3"]) -> Float64[np.ndarray,
     return eye - b[..., None, None] * k + c[..., None, None] * (k @ k)
 
 
+def so3_coefficients(
+    phi: Float64[np.ndarray, "... 3"],
+) -> tuple[Float64[np.ndarray, "..."], Float64[np.ndarray, "..."], Float64[np.ndarray, "..."]]:
+    """A = sin t / t, B = (1 - cos t) / t^2, C = (t - sin t) / t^3 of |phi| = t, stable.
+
+    Exp(phi) = I + A [phi]x + B [phi]x^2 and J_r(phi) = I - B [phi]x + C [phi]x^2.
+    """
+    return _coefficients(_angle(np.asarray(phi, dtype=np.float64)))
+
+
+def cross(
+    a: Float64[np.ndarray, "... 3"], b: Float64[np.ndarray, "... 3"]
+) -> Float64[np.ndarray, "... 3"]:
+    """a x b, vectorised (several times faster than np.cross on (N, 3) arrays)."""
+    a0, a1, a2 = a[..., 0], a[..., 1], a[..., 2]
+    b0, b1, b2 = b[..., 0], b[..., 1], b[..., 2]
+    return np.stack([a1 * b2 - a2 * b1, a2 * b0 - a0 * b2, a0 * b1 - a1 * b0], axis=-1)
+
+
+def so3_act(
+    phi: Float64[np.ndarray, "... 3"], v: Float64[np.ndarray, "... 3"]
+) -> Float64[np.ndarray, "... 3"]:
+    """Exp(phi) v without forming the matrix (Rodrigues), vectorised.
+
+    Exp(phi) v = v + A (phi x v) + B phi x (phi x v), A = sin t / t, B = (1 - cos t) / t^2.
+    """
+    phi = np.asarray(phi, dtype=np.float64)
+    v = np.asarray(v, dtype=np.float64)
+    a, b, _ = _coefficients(_angle(phi))
+    pv = cross(phi, v)
+    return v + a[..., None] * pv + b[..., None] * cross(phi, pv)
+
+
+def so3_right_jacobian_transpose_act(
+    phi: Float64[np.ndarray, "... 3"], v: Float64[np.ndarray, "... 3"]
+) -> Float64[np.ndarray, "... 3"]:
+    """J_r(phi)^T v without forming the matrix: v + B (phi x v) + C phi x (phi x v)."""
+    phi = np.asarray(phi, dtype=np.float64)
+    v = np.asarray(v, dtype=np.float64)
+    _, b, c = _coefficients(_angle(phi))
+    pv = cross(phi, v)
+    return v + b[..., None] * pv + c[..., None] * cross(phi, pv)
+
+
 def _so3_left_jacobian(phi: Float64[np.ndarray, "... 3"]) -> Float64[np.ndarray, "... 3 3"]:
     """Left Jacobian J_l(phi) = J_r(-phi); the V matrix of the SE(3) Exp map."""
     return so3_right_jacobian(-np.asarray(phi, dtype=np.float64))

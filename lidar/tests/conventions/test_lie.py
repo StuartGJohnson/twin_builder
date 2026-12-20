@@ -8,6 +8,7 @@ from jaxtyping import Float64
 
 from twinlidar import _libs
 from twinlidar.conventions import (
+    cross,
     hat,
     rotation_between,
     se3_adjoint,
@@ -16,11 +17,14 @@ from twinlidar.conventions import (
     se3_log,
     se3_right_jacobian,
     se3_right_jacobian_inverse,
+    so3_act,
+    so3_coefficients,
     so3_cumulative_product,
     so3_exp,
     so3_log,
     so3_right_jacobian,
     so3_right_jacobian_inverse,
+    so3_right_jacobian_transpose_act,
     vee,
 )
 
@@ -220,3 +224,25 @@ def test_rotation_between(b: list[float]) -> None:
         bv = np.array(b) / np.linalg.norm(b)
         np.testing.assert_allclose(r @ av, bv, atol=1e-12)
         np.testing.assert_allclose(r @ r.T, np.eye(3), atol=1e-12)
+
+
+@pytest.mark.parametrize("angle", ANGLES)
+def test_vector_actions_match_matrices(angle: float) -> None:
+    """so3_act, J_r^T action and cross equal their matrix forms (vectorised helpers)."""
+    rng = np.random.default_rng(15)
+    phi = _phis(16, angle, 10)
+    v = rng.normal(size=(10, 3))
+    np.testing.assert_allclose(
+        so3_act(phi, v), np.einsum("nij,nj->ni", so3_exp(phi), v), atol=1e-14
+    )
+    jt = np.swapaxes(so3_right_jacobian(phi), 1, 2)
+    np.testing.assert_allclose(
+        so3_right_jacobian_transpose_act(phi, v), np.einsum("nij,nj->ni", jt, v), atol=1e-14
+    )
+    np.testing.assert_allclose(cross(phi, v), np.cross(phi, v), atol=1e-15)
+    a, b, c = so3_coefficients(phi)
+    t = np.linalg.norm(phi, axis=1)
+    big = t > 1e-2
+    np.testing.assert_allclose(a[big], np.sin(t[big]) / t[big], rtol=1e-12)
+    np.testing.assert_allclose(b[big], (1 - np.cos(t[big])) / t[big] ** 2, rtol=1e-12)
+    np.testing.assert_allclose(c[big], (t[big] - np.sin(t[big])) / t[big] ** 3, rtol=1e-10)
