@@ -224,8 +224,10 @@ fit physically plausible across gaps and discontinuities.
           \label{eq:knot-smooth}
         \end{equation}
         with $\sigma_\alpha=20$\,rad/s$^2$ and $\sigma_\text{acc}=20$\,m/s$^2$, so it is
-        negligible wherever IMU data exists and only bridges gaps. IMU gaps longer
-        than 0.2\,s are flagged in the health report.
+        negligible wherever IMU data exists and only bridges gaps. The fit result
+        flags every IMU gap longer than 0.2\,s that it bridged with the prior alone
+        (ingest separately flags gaps over 50\,ms, \cref{sec:health}); later stages
+        pass the flag on in their own reports.
   \item \emph{Defaults.} Pose sigmas $0.01$\,rad and $0.01$\,m unless the caller
         supplies covariances; the Levenberg--Marquardt solver runs at most 50
         iterations, with a relative error tolerance of $10^{-10}$.
