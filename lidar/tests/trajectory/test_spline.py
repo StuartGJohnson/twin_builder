@@ -1,4 +1,5 @@
-"""Spline evaluation (spec Chapter 4, implementation box "trajectory": non-Jacobian tests)."""
+"""Spline evaluation (spec Chapter 4, implementation box "trajectory"); Jacobians are in
+test_jacobians.py, factors and fitting in test_factors.py."""
 
 from __future__ import annotations
 
@@ -100,9 +101,8 @@ def test_omega_recursion_matches_finite_differences() -> None:
 def test_noise_free_imu_matches_spline_derivatives() -> None:
     """Noise-free synthetic IMU (Ch. 12) equals finite differences of the truth spline.
 
-    This is the Ch. 4 test "IMU residuals vanish on noise-free synthetic data",
-    checked against finite differences rather than the residual code (which comes
-    with the trajectory stage).
+    An independent check of the generator; the Ch. 4 test "IMU residuals vanish on
+    noise-free synthetic data" itself is in test_factors.py.
     """
     cfg = load_synthetic_config()
     sp = _random_spline(5, n=60, rot_step=0.2)

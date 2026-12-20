@@ -19,7 +19,13 @@ from dataclasses import dataclass
 import numpy as np
 from jaxtyping import Float64, Int64
 
-from twinlidar.conventions import so3_exp, so3_log
+from twinlidar.conventions import (
+    hat,
+    so3_exp,
+    so3_log,
+    so3_right_jacobian,
+    so3_right_jacobian_inverse,
+)
 
 
 @dataclass(frozen=True)
@@ -93,8 +99,16 @@ def cumulative_basis(
     return lam, dlam, ddlam
 
 
-def segment(spline: Spline, t_ns: Int64[np.ndarray, " M"]) -> tuple[np.ndarray, np.ndarray]:
+def segment(
+    spline: Spline, t_ns: Int64[np.ndarray, " M"], offset_s: float = 0.0
+) -> tuple[Int64[np.ndarray, " M"], Float64[np.ndarray, " M"]]:
     """Segment index k and normalised time u in [0, 1) of each time (sec:knots).
+
+    Args:
+        spline: the spline.
+        t_ns: absolute times (ns), shape (M,).
+        offset_s: a common time shift (s) added to every time, e.g. the clock offset
+            delta_LB of eq:clock-offset; may be fractional nanoseconds.
 
     Raises:
         ValueError: a time outside the defined interval [t_start_ns, t_end_ns).
@@ -102,21 +116,48 @@ def segment(spline: Spline, t_ns: Int64[np.ndarray, " M"]) -> tuple[np.ndarray, 
     t = np.asarray(t_ns, dtype=np.int64)
     rel = t - spline.t0_ns  # int64: exact
     k = rel // spline.dt_ns
+    frac = (rel - k * spline.dt_ns).astype(np.float64) + offset_s * 1e9  # ns in segment
+    shift = np.floor(frac / spline.dt_ns).astype(np.int64)
+    k = k + shift
+    frac = frac - shift * float(spline.dt_ns)
     if t.size and (int(k.min()) < 1 or int(k.max()) > spline.n_knots - 3):
         raise ValueError(
             f"times outside the spline interval [{spline.t_start_ns}, {spline.t_end_ns}) ns"
         )
-    u = (rel - k * spline.dt_ns).astype(np.float64) / float(spline.dt_ns)
+    u = np.clip(frac / float(spline.dt_ns), 0.0, np.nextafter(1.0, 0.0))
     return k.astype(np.int64), u
 
 
-def evaluate(spline: Spline, t_ns: Int64[np.ndarray, " M"]) -> SplineState:
-    """Evaluate the spline at absolute times (ns, host clock).
+@dataclass(frozen=True)
+class SplineJacobians:
+    """Jacobians of a :class:`SplineState` with respect to the four knots of each time.
 
-    Implements eq:pos-spline, eq:pos-derivatives, eq:rot-spline and
-    eq:omega-recursion. Vectorised over the M times.
+    Knot i (i = 0..3) of time m is ``knots[m, i]`` = k-1+i. Each block is with
+    respect to that knot's right perturbation [delta; rho] (rotation first, as
+    GTSAM's Pose3 tangent), shape (M, 4, 3, 6).
+
+    Attributes:
+        knots: knot indices, shape (M, 4).
+        rot: d epsilon / d xi, where R(tau) <- R(tau) Exp(epsilon) (eq:rot-spline-jacobian).
+        p: d p / d xi.
+        omega_b: d omega_B / d xi (from eq:omega-recursion).
+        v: d v / d xi.
+        a: d a / d xi.
     """
-    k, u = segment(spline, t_ns)
+
+    knots: Int64[np.ndarray, "M 4"]
+    rot: Float64[np.ndarray, "M 4 3 6"]
+    p: Float64[np.ndarray, "M 4 3 6"]
+    omega_b: Float64[np.ndarray, "M 4 3 6"]
+    v: Float64[np.ndarray, "M 4 3 6"]
+    a: Float64[np.ndarray, "M 4 3 6"]
+
+
+def _evaluate(
+    spline: Spline, t_ns: Int64[np.ndarray, " M"], offset_s: float, jacobians: bool
+) -> tuple[SplineState, SplineJacobians | None]:
+    k, u = segment(spline, t_ns, offset_s)
+    m = k.shape[0]
     dt = spline.dt_ns * 1e-9
     lam, dlam, ddlam = cumulative_basis(u)
     dlam = dlam / dt
@@ -130,14 +171,87 @@ def evaluate(spline: Spline, t_ns: Int64[np.ndarray, " M"]) -> SplineState:
     a = np.einsum("mj,mjc->mc", ddlam, d)
 
     rk = spline.r[idx]  # (M, 4, 3, 3)
-    phi = so3_log(np.swapaxes(rk[:, :-1], -1, -2) @ rk[:, 1:])  # (M, 3, 3): phi_j
+    rel = np.swapaxes(rk[:, :-1], -1, -2) @ rk[:, 1:]  # Exp(phi_j) = R_{k-2+j}^T R_{k-1+j}
+    phi = so3_log(rel)  # (M, 3, 3): phi_j in row j-1
     r = rk[:, 0]
     omega = np.zeros_like(p)
+    a_mats: list[np.ndarray] = []
+    omega_prev: list[np.ndarray] = []  # omega^(j-1), j = 1..3
     for j in range(3):  # eq:rot-spline and eq:omega-recursion (three terms, not per point)
         aj = so3_exp(lam[:, j, None] * phi[:, j])
+        a_mats.append(aj)
+        omega_prev.append(omega)
         r = r @ aj
         omega = np.einsum("mji,mj->mi", aj, omega) + dlam[:, j, None] * phi[:, j]
-    return SplineState(r=r, p=p, omega_b=omega, v=v, a=a)
+    state = SplineState(r=r, p=p, omega_b=omega, v=v, a=a)
+    if not jacobians:
+        return state, None
+
+    # Position, velocity, acceleration: knot weights c_i = lambda_i - lambda_{i+1}
+    # (lambda_0 = 1, lambda_4 = 0); a knot's rho moves its position by R_m rho.
+    one, zero = np.ones((m, 1)), np.zeros((m, 1))
+    lam_f = np.concatenate([one, lam, zero], axis=1)
+    dlam_f = np.concatenate([zero, dlam, zero], axis=1)
+    ddlam_f = np.concatenate([zero, ddlam, zero], axis=1)
+    c = lam_f[:, :-1] - lam_f[:, 1:]
+    dc = dlam_f[:, :-1] - dlam_f[:, 1:]
+    ddc = ddlam_f[:, :-1] - ddlam_f[:, 1:]
+    jp = np.zeros((m, 4, 3, 6))
+    jv = np.zeros((m, 4, 3, 6))
+    ja = np.zeros((m, 4, 3, 6))
+    jp[..., 3:] = c[:, :, None, None] * rk
+    jv[..., 3:] = dc[:, :, None, None] * rk
+    ja[..., 3:] = ddc[:, :, None, None] * rk
+
+    # Rotation (eq:rot-spline-jacobian) and angular velocity.
+    # P_j = A_{j+1} ... A_3, so P_3 = I and P_0 = A_1 A_2 A_3.
+    eye = np.broadcast_to(np.eye(3), (m, 3, 3))
+    p_mats = [eye] * 4
+    for j in (2, 1, 0):
+        p_mats[j] = a_mats[j] @ p_mats[j + 1]
+    jr = np.zeros((m, 4, 3, 6))
+    jw = np.zeros((m, 4, 3, 6))
+    jr[:, 0, :, :3] = np.swapaxes(p_mats[0], -1, -2)
+    for j in range(1, 4):  # difference j joins knots j-1 and j (local indices)
+        ph = phi[:, j - 1]
+        jinv = so3_right_jacobian_inverse(ph)
+        # eta_j = lambda_j J_r(lambda_j phi_j) dphi_j
+        n_j = lam[:, j - 1, None, None] * so3_right_jacobian(lam[:, j - 1, None] * ph)
+        pt = np.swapaxes(p_mats[j], -1, -2)
+        g_rot = pt @ n_j  # d epsilon / d phi_j
+        aw = np.einsum("mji,mj->mi", a_mats[j - 1], omega_prev[j - 1])  # A_j^T omega^(j-1)
+        g_om = pt @ (hat(aw) @ n_j + dlam[:, j - 1, None, None] * eye)  # d omega / d phi_j
+        # dphi_j = J_r^-1(phi_j) (delta_b - Exp(phi_j)^T delta_a), a = j-1, b = j.
+        d_b = jinv
+        d_a = -jinv @ np.swapaxes(rel[:, j - 1], -1, -2)
+        jr[:, j, :, :3] += g_rot @ d_b
+        jr[:, j - 1, :, :3] += g_rot @ d_a
+        jw[:, j, :, :3] += g_om @ d_b
+        jw[:, j - 1, :, :3] += g_om @ d_a
+    return state, SplineJacobians(knots=idx, rot=jr, p=jp, omega_b=jw, v=jv, a=ja)
+
+
+def evaluate(spline: Spline, t_ns: Int64[np.ndarray, " M"], offset_s: float = 0.0) -> SplineState:
+    """Evaluate the spline at absolute times (ns, host clock) plus ``offset_s`` (s).
+
+    Implements eq:pos-spline, eq:pos-derivatives, eq:rot-spline and
+    eq:omega-recursion. Vectorised over the M times.
+    """
+    return _evaluate(spline, t_ns, offset_s, jacobians=False)[0]
+
+
+def evaluate_with_jacobians(
+    spline: Spline, t_ns: Int64[np.ndarray, " M"], offset_s: float = 0.0
+) -> tuple[SplineState, SplineJacobians]:
+    """:func:`evaluate` plus the Jacobians with respect to the four knots of each time.
+
+    Rotation Jacobians follow eq:rot-spline-jacobian; the angular-velocity Jacobian
+    differentiates eq:omega-recursion: with A_j perturbed on the right by eta_j,
+    d omega^(j) = A_j^T d omega^(j-1) + [A_j^T omega^(j-1)]x eta_j + lambda_j' dphi_j.
+    """
+    state, jac = _evaluate(spline, t_ns, offset_s, jacobians=True)
+    assert jac is not None
+    return state, jac
 
 
 def knots_from_poses(

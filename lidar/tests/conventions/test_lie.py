@@ -14,10 +14,13 @@ from twinlidar.conventions import (
     se3_exp,
     se3_inverse,
     se3_log,
+    se3_right_jacobian,
+    se3_right_jacobian_inverse,
     so3_cumulative_product,
     so3_exp,
     so3_log,
     so3_right_jacobian,
+    so3_right_jacobian_inverse,
     vee,
 )
 
@@ -121,6 +124,38 @@ def test_right_jacobian_finite_difference(angle: float) -> None:
             minus = so3_log(r.T @ so3_exp(phi - d))
             num[:, i] = (plus - minus) / (2 * h)
         np.testing.assert_allclose(jr, num, atol=1e-7)
+
+
+@pytest.mark.parametrize("angle", ANGLES)
+def test_right_jacobian_inverse(angle: float) -> None:
+    """J_r^-1 J_r = I, including near pi where the cot(t/2) form stays finite."""
+    for phi in _phis(7, angle, 5):
+        prod = so3_right_jacobian_inverse(phi) @ so3_right_jacobian(phi)
+        np.testing.assert_allclose(prod, np.eye(3), atol=1e-9)
+
+
+# SE(3) adds the Q block, whose series/closed-form switch is at 0.1 rad.
+SE3_ANGLES: list[float] = [*ANGLES, 0.0999, 0.1001]
+
+
+@pytest.mark.parametrize("angle", SE3_ANGLES)
+def test_se3_right_jacobian_finite_difference(angle: float) -> None:
+    """Exp(xi + d) ~= Exp(xi) Exp(J_r(xi) d) for SE(3), rotation-first tangent."""
+    h = 1e-7
+    rng = np.random.default_rng(9)
+    for phi in _phis(8, angle, 4):
+        xi = np.r_[phi, rng.normal(scale=0.8, size=3)]
+        jr = se3_right_jacobian(xi)
+        t_inv = se3_inverse(se3_exp(xi))
+        num = np.empty((6, 6))
+        for i in range(6):
+            d = np.zeros(6)
+            d[i] = h
+            plus = se3_log(t_inv @ se3_exp(xi + d))
+            minus = se3_log(t_inv @ se3_exp(xi - d))
+            num[:, i] = (plus - minus) / (2 * h)
+        np.testing.assert_allclose(jr, num, atol=2e-7)
+        np.testing.assert_allclose(se3_right_jacobian_inverse(xi) @ jr, np.eye(6), atol=1e-8)
 
 
 def test_right_jacobian_small_angle_series() -> None:

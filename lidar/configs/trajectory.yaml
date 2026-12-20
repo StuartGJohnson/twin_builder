@@ -1,0 +1,30 @@
+# Trajectory defaults (spec Chapter 4, implementation box "trajectory").
+# [A] spec \assume{} items; [S] values stated in the spec text; [M] measured on
+# the reference bag 20261213_135323_test; [I] implementation choices the spec
+# leaves open.
+
+knots:
+  dt_s: 0.05            # [A] pose knot spacing, sec:knot-spacing
+  bias_dt_s: 1.0        # [S] bias knot spacing, sec:imu-residuals
+
+imu_noise:              # [A] sec:imu-residuals, default noise parameters
+  gyro_density: 1.0e-3          # rad s^-1 Hz^-1/2
+  acc_density: 1.0e-2           # m s^-2 Hz^-1/2
+  gyro_bias_walk: 1.0e-4        # rad s^-2 Hz^-1/2
+  acc_bias_walk: 1.0e-3         # m s^-3 Hz^-1/2
+
+priors:
+  # Gauge prior on knot 0, sec:gauge: "large" variance on roll/pitch, "very small"
+  # on yaw and position. Applied about world axes (see trajectory/factors.py).
+  gauge_tilt_sigma_rad: 1.0     # [I] large
+  gauge_yaw_sigma_rad: 1.0e-6   # [I] very small
+  gauge_position_sigma_m: 1.0e-6  # [I] very small
+  extrinsic_rotation_sigma_deg: 0.5   # [S] sec:extrinsic
+  extrinsic_translation_sigma_m: 0.005  # [S] sec:extrinsic
+  clock_offset_sigma_s: 0.005   # [S] sec:clock-model
+
+fit:                    # fit_to_poses, sec:spline-fit
+  pose_rotation_sigma_rad: 0.01   # [I] default Sigma_s when the caller gives none
+  pose_translation_sigma_m: 0.01  # [I]
+  max_iterations: 50              # [I] Levenberg-Marquardt
+  relative_error_tol: 1.0e-10     # [I]

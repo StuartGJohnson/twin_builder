@@ -159,6 +159,105 @@ def _so3_left_jacobian_inverse(
     return eye - 0.5 * k + d[..., None, None] * (k @ k)
 
 
+def so3_right_jacobian_inverse(
+    phi: Float64[np.ndarray, "... 3"],
+) -> Float64[np.ndarray, "... 3 3"]:
+    """Inverse right Jacobian of SO(3) (sec:point-jacobians).
+
+    J_r^-1(phi) = I + 1/2 [phi]x + (1/t^2 - (1 + cos t) / (2 t sin t)) [phi]x^2, which is
+    J_l^-1(-phi). Accurate for t in [0, pi]; the coefficient uses cot(t/2), finite at pi.
+
+    Args:
+        phi: rotation vectors (rad), shape (..., 3).
+
+    Returns:
+        Matrices, shape (..., 3, 3).
+    """
+    return _so3_left_jacobian_inverse(-np.asarray(phi, dtype=np.float64))
+
+
+_Q_SMALL_ANGLE: float = 1e-1  # rad; the Q coefficients cancel to fifth order.
+
+
+def _se3_q(
+    phi: Float64[np.ndarray, "... 3"], rho: Float64[np.ndarray, "... 3"]
+) -> Float64[np.ndarray, "... 3 3"]:
+    """The Q(phi, rho) block of the SE(3) left Jacobian (Barfoot, State Estimation, 7.86).
+
+    J_l([phi; rho]) = [[J_l(phi), 0], [Q, J_l(phi)]] in rotation-first ordering.
+    """
+    theta = _angle(phi)
+    small = theta < _Q_SMALL_ANGLE
+    t = np.where(small, 1.0, theta)
+    t2s = theta * theta
+    c1_series = 1.0 / 6.0 - t2s / 120.0 + t2s * t2s / 5040.0
+    c2_series = 1.0 / 24.0 - t2s / 720.0 + t2s * t2s / 40320.0
+    c3_series = 1.0 / 120.0 - t2s / 2520.0 + t2s * t2s / 120960.0
+    s, c = np.sin(t), np.cos(t)
+    c1_closed = (t - s) / t**3
+    c2_closed = (t * t + 2.0 * c - 2.0) / (2.0 * t**4)
+    c3_closed = (2.0 * t - 3.0 * s + t * c) / (2.0 * t**5)
+    c1 = np.where(small, c1_series, c1_closed)[..., None, None]
+    c2 = np.where(small, c2_series, c2_closed)[..., None, None]
+    c3 = np.where(small, c3_series, c3_closed)[..., None, None]
+    p = hat(phi)
+    r = hat(rho)
+    pr = p @ r
+    rp = r @ p
+    prp = pr @ p
+    pp = p @ p
+    return (
+        0.5 * r
+        + c1 * (pr + rp + prp)
+        + c2 * (pp @ r + rp @ p - 3.0 * prp)
+        + c3 * (prp @ p + pp @ r @ p)
+    )
+
+
+def se3_right_jacobian(xi: Float64[np.ndarray, "... 6"]) -> Float64[np.ndarray, "... 6 6"]:
+    """Right Jacobian of SE(3), rotation-first ordering (sec:lie).
+
+    Satisfies Exp(xi + dxi) ~= Exp(xi) Exp(J_r(xi) dxi); J_r(xi) = J_l(-xi).
+
+    Args:
+        xi: tangent vectors [phi; rho] (rad; m), shape (..., 6).
+
+    Returns:
+        Matrices, shape (..., 6, 6).
+    """
+    xi = -np.asarray(xi, dtype=np.float64)
+    phi, rho = xi[..., :3], xi[..., 3:]
+    jl = _so3_left_jacobian(phi)
+    out = np.zeros((*xi.shape[:-1], 6, 6), dtype=np.float64)
+    out[..., :3, :3] = jl
+    out[..., 3:, 3:] = jl
+    out[..., 3:, :3] = _se3_q(phi, rho)
+    return out
+
+
+def se3_right_jacobian_inverse(
+    xi: Float64[np.ndarray, "... 6"],
+) -> Float64[np.ndarray, "... 6 6"]:
+    """Inverse right Jacobian of SE(3): Log(Exp(xi) Exp(d)) ~= xi + J_r^-1(xi) d.
+
+    Block inverse of [[J, 0], [Q, J]]: [[J^-1, 0], [-J^-1 Q J^-1, J^-1]].
+
+    Args:
+        xi: tangent vectors [phi; rho] (rad; m), shape (..., 6).
+
+    Returns:
+        Matrices, shape (..., 6, 6).
+    """
+    xi = -np.asarray(xi, dtype=np.float64)
+    phi, rho = xi[..., :3], xi[..., 3:]
+    ji = _so3_left_jacobian_inverse(phi)
+    out = np.zeros((*xi.shape[:-1], 6, 6), dtype=np.float64)
+    out[..., :3, :3] = ji
+    out[..., 3:, 3:] = ji
+    out[..., 3:, :3] = -ji @ _se3_q(phi, rho) @ ji
+    return out
+
+
 def se3_exp(xi: Float64[np.ndarray, "... 6"]) -> Float64[np.ndarray, "... 4 4"]:
     """Exp map of SE(3) with xi = [phi; rho] (rad; m), sec:lie.
 
