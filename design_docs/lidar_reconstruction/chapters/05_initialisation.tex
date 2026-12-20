@@ -54,7 +54,12 @@ $\epsilon_a=0.06$\,m/s$^2$. The accelerometer averages out much faster than whit
 noise would, which suggests filtering inside the IMU.}
 
 The initial map is built from the static interval's returns, placed with
-$\mat{R}_0$ and $\vect{p}_0$.
+$\mat{R}_0$ and $\vect{p}_0$. The knots of the static interval are held fixed at
+$(\mat{R}_0,\vect{p}_0)$; this sets the gauge in the initialiser, so the prior of
+\cref{eq:gauge-prior} is needed only in the batch stages. Bias knot 0 carries a prior
+at the static-start biases with the same random-walk $\sigma$ as between bias knots
+(\cref{sec:imu-residuals}); without such an anchor the biases drift freely in
+degenerate scenes such as a corridor.
 
 \section{Map used by the initialiser}
 \label{sec:init-map}
@@ -78,8 +83,11 @@ knots covering the next $\Delta_\text{step}=0.25$\,s.
   \item \textbf{Predict.} Integrate the IMU from the spline state at the window end
         (rotation, velocity $\vect{v}$, position) with the current bias estimate, and
         set the new knots to the integrated poses at their knot times.
-  \item \textbf{Select points.} Take the new interval's returns, downsampled to at
-        most one per 0.1\,m voxel per knot interval (random choice).
+  \item \textbf{Select points.} Take the returns of \emph{every} interval in the
+        window (not only the new one), downsampled to at most one per 0.1\,m cell of
+        the lidar frame per knot interval (random choice, fixed seed). Using the whole
+        window gives the middle knot point constraints, which the degeneracy measure
+        of \cref{sec:window-quality} needs.
   \item \textbf{Associate.} Transform each selected return with the current spline
         (\cref{eq:point-world-spline}). If its voxel is planar, form the residual
         \begin{equation}
@@ -93,7 +101,8 @@ knots covering the next $\Delta_\text{step}=0.25$\,s.
   \item \textbf{Solve.} Levenberg--Marquardt over the window's knots and bias knots,
         with the point residuals under a Huber loss ($c=2$, in units of $\sigma_i$),
         the IMU residuals of \cref{sec:imu-residuals}, and the three knots just older
-        than the window held fixed as constants (no marginalisation).
+        than the window held fixed as constants (no marginalisation); at most 10
+        iterations per solve.
   \item \textbf{Repeat} association and solve, three rounds in total.
   \item \textbf{Insert} the interval's returns (all of them, not the subsample) into
         the map with the solved spline and refit the planes of touched voxels.
@@ -127,9 +136,9 @@ before, when that space was still ahead of it. A world surface never shows this
 contradiction.
 
 \paragraph{World free-space record.} Using the initial trajectory, every return
-(subsampled to one ray per 0.1\,m cell per sweep) is traversed through a world voxel
+(subsampled to one ray per 0.1\,m cell per 0.1\,s ``sweep'') is traversed through a world voxel
 hash of edge $s_b$. Each voxel stores the times at which a ray passed through it and
-ended at least $m$ beyond it (margin $m$ as in \cref{eq:fs-violation}), and the times
+ended at least $m$ beyond it (margin $m=0.05$\,m, the floor of \cref{eq:fs-violation}), and the times
 at which it was hit.
 
 \paragraph{Earlier-empty test.} A return $i$ at time $t_i$ that lies in an $\Lf$-voxel
@@ -151,10 +160,12 @@ body from people walking past: a passer-by also lands in earlier-empty space but
 not stay in one $\Lf$-voxel, so they are left to the dynamic labels of
 \cref{sec:fs-votes}.
 
-\paragraph{Re-run.} After the masks are updated, initialiser windows whose fraction of
-masked returns changed by more than 1\%, or that were flagged suspect, are solved
-again with the new mask. One re-run is enough in practice; a second one is made only
-if the mask changes again.
+\paragraph{Re-run.} After the masks are updated, the initialiser is re-run from the
+first window whose fraction of masked returns changed by more than 1\%, through the
+end of the session (later windows depend on earlier ones through the fixed knots
+and the map). A suspect window whose mask did not change is not re-run, since it
+would give the same result. At most two re-runs are made; the second only if the
+mask changes again.
 
 \paragraph{Circularity.} The pass relies on a trajectory that the unmasked body may
 have biased towards zero velocity. The bias is small because the rig mask
@@ -175,6 +186,7 @@ association gates 0.3/0.1\,m; Huber $c=2$; 3 rounds; thresholds of
 \cref{sec:window-quality}.\\[2pt]
 \textbf{Tests:} on synthetic data (\cref{ch:synthetic}) the trajectory error stays
 below 5\,cm and $1^\circ$ over 60\,s in the room scene; a corridor scene raises the
-degeneracy flag; an injected 0.2\,m jump is flagged as suspect; in the operator scene, the
-straight-walk stretch that the ingest mask misses is masked by the second pass.
+degeneracy flag; an injected 0.2\,m jump (the ghost fault of \cref{ch:synthetic} with
+0.2\,m offset in a seeded random direction and no rotation) is flagged as suspect; the
+second-pass tests of \cref{sec:eval-body} pass.
 \end{implbox}

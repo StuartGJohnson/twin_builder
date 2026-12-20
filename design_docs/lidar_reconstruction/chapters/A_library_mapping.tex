@@ -225,6 +225,8 @@ Path & Writer & Content \\
 \texttt{ingest/clouds.parquet} & ingest & per-cloud statistics (\cref{sec:point-time}) \\
 \texttt{ingest/body\_mask.npz} & ingest & per-chunk sensor-fixed voxel sets (\cref{sec:body-mask}) \\
 \texttt{init/trajectory.npz} & init & trajectory file (below) \\
+\texttt{init/windows.parquet} & init & per-window quality records (\cref{sec:window-quality}) \\
+\texttt{init/map.npz} & init & initialiser voxel map, for warm starts (\cref{sec:init-map}) \\
 \texttt{init/body\_mask.npz} & init & ingest mask plus second-pass voxels (\cref{sec:body-pass2}) \\
 \texttt{consistency/segments.parquet} & consistency & segment spans, quality flags \\
 \texttt{consistency/graph.npz} & consistency & segment poses, accepted edges, inlier labels \\

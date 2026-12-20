@@ -47,8 +47,12 @@ Pass criteria:
   \item at least 99\% of the operator returns that are in the field of view are
         labelled sensor-fixed, by the ingest
         mask and the second pass of \cref{sec:body-pass2} together;
-  \item on the straight-walk stretch with little rotation, where the ingest mask alone
-        is expected to fall short, the second pass brings the rate above 99\%;
+  \item the second pass is tested on its own, because the ingest mask leaves too
+        little for it to do (98.5\% of operator returns in the synthetic corridor walk,
+        with misses spread evenly in time): with the ingest mask emptied, the second
+        pass alone recovers at least 90\% of the operator returns in view using the
+        true trajectory, and at least 85\% using the initialiser's own trajectory,
+        with at most one false positive per $10^5$ world returns;
   \item at most 0.2\% of world returns are labelled sensor-fixed, including in the
         straight-corridor stretch;
   \item all criteria hold for both standard mounts of \cref{ch:synthetic} (dome up
