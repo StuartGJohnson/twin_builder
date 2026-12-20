@@ -20,7 +20,7 @@ full $\SE$ transform is estimated and gravity alignment is checked as a test.
 \begin{enumerate}
   \item Run ingest, initialisation and consistency on the new session alone.
   \item Coarse placement: gravity-aware 4-DoF global registration, with the
-        KISS-Matcher fallback (\cref{sec:hypotheses}), of the new session's cloud,
+        widened retry (\cref{sec:hypotheses}), of the new session's cloud,
         downsampled to 0.2\,m, against the existing map; gravity is known in every
         session, so only yaw and position are unknown. A manual placement by the user
         is the last resort if registration fails.
