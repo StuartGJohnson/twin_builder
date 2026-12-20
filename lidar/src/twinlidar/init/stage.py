@@ -108,10 +108,9 @@ def run_initialisation(
             prev_vox = p2.mask.voxels
             flags = p2.mask.point_flags(data.t_ns, data.x_l) | ~data.usable
             usable = ~flags
-            # Re-run from the first window whose masked fraction changed; every later
-            # window, suspect ones included, is re-run with it. A suspect window whose
-            # mask did not change would repeat its result exactly (the run is
-            # deterministic), so it does not trigger a re-run on its own [I].
+            # sec:body-pass2, Re-run: from the first window whose masked fraction
+            # changed through the end of the session; a suspect window whose mask did
+            # not change is not re-run (it would give the same result).
             changed = [
                 i
                 for i, r in enumerate(res.records)

@@ -21,8 +21,8 @@ window:                 # sec:window-step
   sigma_map_m: 0.01             # [S] eq:init-residual
   sigma_r_m: 0.01               # [A] sec:noise
   sigma_perp_rad: 1.5e-3        # [A] sec:noise
-  lm_max_iterations: 10         # [I] per round
-  seed: 0                       # [I] random choice of the subsampled return
+  lm_max_iterations: 10         # [S] per solve
+  seed: 0                       # [S] fixed seed; [I] its value
 
 quality:                # sec:window-quality, [A] starting points
   min_inlier_fraction: 0.5
@@ -38,6 +38,6 @@ body_pass2:             # sec:body-pass2
   min_testable: 30              # [A] N_min
   min_contradicted: 0.5         # [A] e_min
   ray_cell_m: 0.1               # [S] one ray per cell per sweep (cell in L)
-  ray_sweep_s: 0.1              # [I] the "sweep" of the subsampling (about one cloud)
-  margin_m: 0.05                # [I] m of eq:fs-violation; no surface here, so its floor
-  rerun_mask_change: 0.01       # [S] re-run windows whose masked fraction changed more
+  ray_sweep_s: 0.1              # [S] the "sweep" of the ray subsampling
+  margin_m: 0.05                # [S] m, the floor of eq:fs-violation
+  rerun_mask_change: 0.01       # [S] re-run from the first window whose masked fraction changes more

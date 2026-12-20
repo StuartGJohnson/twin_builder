@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -12,9 +12,9 @@ import pytest
 from twinlidar.cli import main
 from twinlidar.conventions import GRAVITY, se3_from_rt, se3_inverse, so3_log
 from twinlidar.ingest import load_ingest_config, run_ingest
-from twinlidar.init.body_pass2 import ChunkMask, load_chunk_mask
+from twinlidar.init.body_pass2 import ChunkMask, load_chunk_mask, second_pass
 from twinlidar.init.config import load_init_config
-from twinlidar.init.odometry import Odometry, OdometryResult, suspect_flags
+from twinlidar.init.odometry import Odometry, OdometryResult, SessionData, suspect_flags
 from twinlidar.init.session import load_session
 from twinlidar.init.stage import run_initialisation
 from twinlidar.synthetic import load_synthetic_config, run_synthetic
@@ -40,7 +40,7 @@ def _generate(out: Path, scene: str, duration_s: float, **faults: Any) -> Path: 
 
 def _errors(est: Spline, truth: Spline, t_end_ns: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Position (m) and rotation (deg) errors every 50 ms after aligning the first pose
-    (the gauge: position and yaw are fixed by the static start, sec:init-static)."""
+    (the gauge: position and yaw are fixed by the static start, sec:static-start)."""
     tq = np.arange(est.t_start_ns, min(est.t_end_ns, truth.t_end_ns, t_end_ns), 50_000_000)
     tq = tq.astype(np.int64)
     a, b = evaluate(est, tq), evaluate(truth, tq)
@@ -101,8 +101,8 @@ def test_corridor_raises_degeneracy_flag(tmp_path: Path) -> None:
 
 
 def test_injected_jump_is_flagged_suspect(tmp_path: Path) -> None:
-    """Implementation box: a 0.2 m jump (ghost segment, offset 0.2 m, no rotation) is
-    flagged at its start and end, and no window away from it is flagged."""
+    """Implementation box: a 0.2 m jump (ghost fault, 0.2 m in a seeded random direction,
+    no rotation) is flagged at its start and end, and no window away from it is flagged."""
     start, dur = 6.0, 2.0
     s = _generate(
         tmp_path / "ghost",
@@ -130,25 +130,30 @@ def test_injected_jump_is_flagged_suspect(tmp_path: Path) -> None:
     assert not np.any(suspect & (w0 > start + dur + 1.0)), "suspect after the ghost"
 
 
-def test_second_pass_masks_body_missed_by_ingest(tmp_path: Path) -> None:
-    """Implementation box (operator scene): returns of the operator that the ingest mask
-    misses are masked by the second pass.
+@dataclass(frozen=True)
+class _Operator:
+    """Corridor walk with the operator, ingested from its bag, ingest mask emptied."""
 
-    The generated corridor walk does not make the ingest mask miss a stretch (it labels
-    98.5% of the operator's returns), so the miss is imposed: every chunk mask is emptied.
-    The second pass, using the initialiser's own trajectory, must recover most of the
-    body, mask no world return, and trigger the re-run (sec:body-pass2).
-    """
-    gen = tmp_path / "gen"
+    gen: Path
+    data: SessionData  # usable everywhere: the emptied mask labels nothing
+    blank: ChunkMask
+    truth: np.ndarray  # true sensor-fixed label of each return in view
+
+
+@pytest.fixture(scope="module")
+def operator_session(tmp_path_factory: pytest.TempPathFactory) -> _Operator:
+    """sec:eval-body: the ingest mask labels 98.5% of the operator in this walk with its
+    misses spread evenly in time, so the second pass is tested with it emptied."""
+    root = tmp_path_factory.mktemp("operator")
+    gen = root / "gen"
     cfg = load_synthetic_config()
     cfg = replace(  # the operator is off by default
         cfg, scene="corridor", duration_s=20.0, operator=replace(cfg.operator, enabled=True)
     )
     run_synthetic(cfg, gen)
-    run_ingest(tmp_path / "ing", [gen / "bag"], load_ingest_config())
-    s = tmp_path / "ing"
+    run_ingest(root / "ing", [gen / "bag"], load_ingest_config())
     truth = read_column(gen / "ingest" / "points.parquet", "sensor_fixed").astype(bool)
-    ingest = load_chunk_mask(s / "ingest" / "body_mask.npz")
+    ingest = load_chunk_mask(root / "ing" / "ingest" / "body_mask.npz")
     blank = ChunkMask(
         ingest.chunk_t0_ns,
         ingest.chunk_t1_ns,
@@ -157,14 +162,42 @@ def test_second_pass_masks_body_missed_by_ingest(tmp_path: Path) -> None:
         np.zeros(0, dtype=np.int32),
         ingest.grid,
     )
-    data = load_session(s)
+    data = load_session(root / "ing")
     data = replace(data, usable=~blank.point_flags(data.t_ns, data.x_l))
     assert data.usable.all()
-    res = run_initialisation(data, load_init_config(), load_trajectory_config(), blank)
-    assert res.pass2 is not None
-    flags = res.pass2.mask.point_flags(data.t_ns, data.x_l)
+    assert np.array_equal(read_column(gen / "ingest" / "points.parquet", "t_ns"), data.t_ns)
+    return _Operator(gen, data, blank, truth)
+
+
+def _recall_and_false_positives(flags: np.ndarray, truth: np.ndarray) -> tuple[float, int]:
     recall = float(np.count_nonzero(flags & truth)) / float(np.count_nonzero(truth))
-    false_pos = int(np.count_nonzero(flags & ~truth))
-    assert recall > 0.85, recall
-    assert false_pos <= 1e-5 * np.count_nonzero(~truth), false_pos
+    return recall, int(np.count_nonzero(flags & ~truth))
+
+
+def test_second_pass_alone_with_true_trajectory(operator_session: _Operator) -> None:
+    """sec:eval-body: with the ingest mask emptied and the true trajectory, the second
+    pass alone recovers >= 90% of the operator returns in view, with at most one false
+    positive per 1e5 world returns."""
+    op = operator_session
+    cfg = load_init_config().body_pass2
+    truth_spline = load_trajectory(op.gen / "truth" / "trajectory.npz").spline
+    r = second_pass(op.data, truth_spline, op.blank, cfg, round(cfg.ray_sweep_s * 1e9))
+    recall, false_pos = _recall_and_false_positives(
+        r.mask.point_flags(op.data.t_ns, op.data.x_l), op.truth
+    )
+    assert recall >= 0.90, recall
+    assert false_pos <= 1e-5 * np.count_nonzero(~op.truth), false_pos
+
+
+def test_second_pass_alone_with_initial_trajectory(operator_session: _Operator) -> None:
+    """sec:eval-body: as above with the initialiser's own trajectory, >= 85%; the mask
+    change triggers the re-run (sec:body-pass2)."""
+    op = operator_session
+    res = run_initialisation(op.data, load_init_config(), load_trajectory_config(), op.blank)
+    assert res.pass2 is not None
+    recall, false_pos = _recall_and_false_positives(
+        res.pass2.mask.point_flags(op.data.t_ns, op.data.x_l), op.truth
+    )
+    assert recall >= 0.85, recall
+    assert false_pos <= 1e-5 * np.count_nonzero(~op.truth), false_pos
     assert res.reruns >= 1

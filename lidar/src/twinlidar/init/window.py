@@ -182,7 +182,7 @@ class KnotStore:
     """Growing knot and bias-knot arrays of the initialiser (mutable working state).
 
     Knot k is at tau_k = t0_ns + k dt_ns; bias knot l at bias_t0_ns + l bias_dt_ns.
-    ``bias0_gyro`` / ``bias0_acc`` are the static-start estimates (sec:init-static) that
+    ``bias0_gyro`` / ``bias0_acc`` are the static-start estimates (sec:static-start) that
     bias knot 0 is tied to, as if they were a knot before it.
     """
 
@@ -550,8 +550,8 @@ def solve_window(
     for group, rows in _groups(np.c_[shape.imu_knots, shape.imu_bias]):
         graph.add(_imu_factor(ev, group, rows))
     # Bias random walk (sec:imu-residuals), tied to the last bias knot before the window,
-    # or for bias knot 0 to the static-start estimate (sec:init-static) [I]: without it
-    # a degenerate direction trades acceleration bias for motion along it.
+    # or for bias knot 0 to the static-start biases with the same sigma (sec:static-start);
+    # without it a degenerate direction trades acceleration bias for motion along it.
     s = math.sqrt(store.bias_dt_ns * 1e-9)
     rw = gtsam.noiseModel.Diagonal.Sigmas(
         np.r_[np.full(3, noise.acc_bias_walk * s), np.full(3, noise.gyro_bias_walk * s)]
