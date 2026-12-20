@@ -73,11 +73,11 @@ def check_gtsam_expmap(seed: int = 0) -> None:
 
 
 def check_cuda() -> None:
-    """Assert a CUDA device is visible to PyTorch (required when Route 3 runs)."""
+    """Assert a CUDA device is visible to PyTorch (SDF refinement needs it, ch:sdf-refinement)."""
     import torch
 
     if not torch.cuda.is_available():
-        raise EnvironmentError_("CUDA is not visible to PyTorch; Route 3 needs a GPU.")
+        raise EnvironmentError_("CUDA is not visible to PyTorch; SDF refinement needs a GPU.")
 
 
 def run_startup_checks(*, need_cuda: bool = False) -> None:
