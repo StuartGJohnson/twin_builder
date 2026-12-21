@@ -16,11 +16,18 @@ from twinlidar.consistency.global_search import (
     fit_4dof,
     gravity_prefilter,
     ransac_4dof,
+    search_4dof,
     two_point_solve,
 )
 from twinlidar.consistency.hypotheses import candidate_pairs
 from twinlidar.consistency.pose_graph import Edges, edge_residuals, odometry_edges, solve_graph
-from twinlidar.consistency.registration import Registration, edge_information, gicp, prepare_cloud
+from twinlidar.consistency.registration import (
+    Registration,
+    edge_information,
+    evaluate_alignment,
+    gicp,
+    prepare_cloud,
+)
 from twinlidar.consistency.segments import Segment, cut_session
 from twinlidar.consistency.stage import edge_violation_rate, free_space_data
 from twinlidar.conventions import se3_exp, se3_from_rt, se3_inverse, se3_log, so3_exp
@@ -239,7 +246,7 @@ def test_gicp_hessian_uses_the_gtsam_right_perturbation(cfg: ConsistencyConfig) 
 def test_edge_information_scaling(cfg: ConsistencyConfig) -> None:
     """Omega = kappa_info (3n / 2E) H (sec:hypotheses)."""
     h = np.diag([1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
-    reg = Registration(np.eye(4), h, 50.0, 1000, 0, 0, 0.0, 0.0, True, True)
+    reg = Registration(np.eye(4), h, 50.0, 1000, 0, 0, 0.0, 0.0, 0.0, 0.0, True, True)
     info = edge_information(reg, cfg.registration)
     np.testing.assert_allclose(info, cfg.registration.info_scale * (3000.0 / 100.0) * h)
     assert cfg.registration.info_scale == 0.03
@@ -316,19 +323,52 @@ def test_gravity_prefilter_keeps_consistent_pairs(cfg: ConsistencyConfig) -> Non
     assert keep[150:].mean() < 0.05
 
 
-def test_correspondences_mutual_and_widened() -> None:
+def test_correspondences_are_mutual() -> None:
     rng = np.random.default_rng(10)
     f = rng.normal(0.0, 1.0, (40, 33))
     perm = rng.permutation(40)
     src = FeatureCloud(rng.normal(0.0, 1.0, (40, 3)), f)
     dst = FeatureCloud(rng.normal(0.0, 1.0, (40, 3)), f[perm] + rng.normal(0.0, 1e-3, (40, 33)))
-    i, j = correspondences(src, dst, 1)
+    i, j = correspondences(src, dst)
     assert i.shape[0] == 40
     np.testing.assert_array_equal(perm[j], i)
-    i3, j3 = correspondences(src, dst, 3)
-    pairs = set(zip(i3.tolist(), j3.tolist(), strict=True))
-    assert all((int(perm[k]), k) in pairs for k in range(40))
-    assert len(pairs) == i3.shape[0] and 40 < i3.shape[0] <= 240
+
+
+def test_global_search_gives_nothing_below_ten_prefiltered_pairs(cfg: ConsistencyConfig) -> None:
+    """Fewer than 10 pairs surviving the pre-filter: the matches are treated as noise and
+    the search returns no solution (sec:hypotheses)."""
+    gc = cfg.global_search
+    assert gc.min_prefilter_pairs == 10
+
+    def pair(n: int) -> tuple[FeatureCloud, FeatureCloud]:
+        rng = np.random.default_rng(11)
+        p = rng.uniform([-5, -5, 0], [5, 5, 3], (n, 3))
+        q = p @ _rz(0.7).T + np.array([1.0, -2.0, 0.0])
+        f = rng.normal(0.0, 1.0, (n, 33))  # identical features: n exact mutual matches
+        return FeatureCloud(p, f), FeatureCloud(q, f.copy())
+
+    assert search_4dof(*pair(9), gc, np.random.default_rng(0)) == []
+    sols = search_4dof(*pair(10), gc, np.random.default_rng(0))
+    assert sols and abs(sols[0].psi - 0.7) < math.radians(0.5)
+
+
+def test_acceptance_is_two_way_against_a_noise_target(cfg: ConsistencyConfig) -> None:
+    """A room registered onto space-filling noise passes the one-way test (every source
+    point has a close neighbour) but not the reverse one (sec:hypotheses)."""
+    rc = cfg.registration
+    rng = np.random.default_rng(12)
+    lo, hi = (-3.0, -2.0, 0.0), (3.0, 2.0, 2.5)
+    room = _box_points(lo, hi, ("x-", "x+", "y-", "y+", "z-", "z+"), rng, 6000)
+    noise = rng.uniform(lo, hi, (room.shape[0], 3))
+    tgt = prepare_cloud(noise, rc.local_voxel_m, rc.gicp_neighbours, 0.5)
+    src = prepare_cloud(room, rc.local_voxel_m, rc.gicp_neighbours, 0.5)
+    n_ov, n_in, rms = evaluate_alignment(tgt, src, np.eye(4), rc)
+    assert n_in / n_ov > rc.min_inlier_fraction and rms < rc.max_rms_m  # one way: passes
+    reg = gicp(tgt, src, np.eye(4), rc)
+    assert reg.inlier_fraction > rc.min_inlier_fraction and reg.rms_m < rc.max_rms_m
+    assert not (reg.inlier_fraction_rev > rc.min_inlier_fraction and reg.rms_rev_m < rc.max_rms_m)
+    assert not reg.accepted
+    assert gicp(src, src, np.eye(4), rc).accepted  # the room onto itself still passes
 
 
 # --- free space (sec:fs-verification, eq:fs-violation) ------------------------------------

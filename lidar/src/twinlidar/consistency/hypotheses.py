@@ -4,7 +4,7 @@ Candidates are non-adjacent segment pairs whose occupied 0.5 m voxels overlap, e
 placed by the initial anchors or after expanding each footprint by 1 m. Each candidate
 is registered locally by GICP from the initial relative pose; when that fails the
 acceptance test, or the initial pose is untrusted, the gravity-aware 4-DoF search
-(with the widened retry) proposes up to three distinct solutions, each refined by GICP.
+proposes up to three distinct solutions, each refined by GICP; there is no fallback.
 Accepted registrations become loop hypotheses with the scaled GICP Hessian as
 information.
 """
@@ -89,7 +89,7 @@ class Hypothesis:
         i, j: segment indices (i < j).
         z: T_SiSj, shape (4, 4).
         info: information ([phi; rho], right perturbation), shape (6, 6).
-        source: "local", "global" or "widened".
+        source: "local" or "global".
         reg: the GICP result.
     """
 
@@ -110,7 +110,6 @@ class PairLog:
     overlap: float
     local_accepted: bool = False
     global_run: bool = False
-    widened_run: bool = False
     hypotheses: int = 0
     notes: list[str] = field(default_factory=list[str])
 
@@ -169,13 +168,12 @@ def hypotheses_for_pair(
     rc, gc = cfg.registration, cfg.global_search
     found: list[Hypothesis] = []
 
-    def add(reg: Registration, source: str) -> bool:
+    def add(reg: Registration, source: str) -> None:
         """Keep an accepted registration unless it duplicates one already kept."""
-        if not reg.accepted:
-            return False
-        if all(_distinct(reg.t_ts, h.z, gc.distinct_yaw_deg, gc.distinct_m) for h in found):
+        if reg.accepted and all(
+            _distinct(reg.t_ts, h.z, gc.distinct_yaw_deg, gc.distinct_m) for h in found
+        ):
             found.append(Hypothesis(i, j, reg.t_ts, edge_information(reg, rc), source, reg))
-        return True
 
     local = gicp(clouds.gicp[i], clouds.gicp[j], init_t_ij, rc)
     log.local_accepted = local.accepted
@@ -185,19 +183,12 @@ def hypotheses_for_pair(
         return found
     rng = np.random.default_rng([gc.seed, i, j])
     t_gs_i, t_gs_j = clouds.t_gs(i), clouds.t_gs(j)
-    # The 4-DoF search, then the widened retry if no 4-DoF solution passes acceptance.
-    for widened in (False, True):
-        log.global_run = True
-        log.widened_run = log.widened_run or widened
-        passed = False
-        sols = search_4dof(clouds.features[j], clouds.features[i], gc, rng, widened=widened)
-        for sol in sols:
-            # T_SiSj = T_SiGi T_GiGj T_GjSj
-            t_ij = se3_inverse(t_gs_i) @ sol.matrix() @ t_gs_j
-            reg = gicp(clouds.gicp[i], clouds.gicp[j], t_ij, rc)
-            passed = add(reg, "widened" if widened else "global") or passed
-        if passed:
-            break
+    # The 4-DoF search; no fallback when none of its solutions passes acceptance.
+    log.global_run = True
+    for sol in search_4dof(clouds.features[j], clouds.features[i], gc, rng):
+        # T_SiSj = T_SiGi T_GiGj T_GjSj
+        t_ij = se3_inverse(t_gs_i) @ sol.matrix() @ t_gs_j
+        add(gicp(clouds.gicp[i], clouds.gicp[j], t_ij, rc), "global")
     log.hypotheses = len(found)
     return found
 

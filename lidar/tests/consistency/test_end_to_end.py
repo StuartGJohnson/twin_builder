@@ -168,7 +168,7 @@ def test_wrong_corridor_hypotheses_are_rejected_by_free_space(tmp_path: Path) ->
     for (i, j), kind in (((0, 2), "flip"), ((1, 3), "lateral")):
         z = se3_inverse(t_ws[i]) @ t_ws[j]
         zw = _wrong(z, t_ws[i], t_ws[j], kind)
-        reg = Registration(zw, np.eye(6), 1.0, 1000, 1000, 1000, 1.0, 0.01, True, True)
+        reg = Registration(zw, np.eye(6), 1.0, 1000, 1000, 1000, 1.0, 0.01, 1.0, 0.01, True, True)
         extra.append(Hypothesis(i, j, zw, info, "injected", reg))
 
     res = run_consistency(
@@ -242,7 +242,7 @@ def test_large_yaw_error_is_recovered_by_the_global_search(room30: Path) -> None
     ]
     assert kept
     for h in kept:  # every edge that placed segment k came from the global search, correct
-        assert h.source in ("global", "widened"), h.source
+        assert h.source == "global", h.source
         assert _pose_error(se3_inverse(true_t[h.i]) @ true_t[h.j], h.z)[0] < 0.05
     assert np.all(res.status == 0)
 
@@ -286,7 +286,8 @@ def test_unreliable_segment_is_re_registered(room30: Path) -> None:
 
 def test_corrupted_segment_is_excluded_and_reported(room30: Path) -> None:
     """Implementation box: a corrupted segment (its returns replaced by noise) is detected
-    as unreliable, fails re-registration, and is excluded and reported."""
+    as unreliable, fails re-registration, and is excluded and reported, with no hypothesis
+    involving it accepted in either direction."""
     cfg = load_consistency_config()
     tcfg = load_trajectory_config()
     plain = _truth_input(room30)
@@ -299,13 +300,10 @@ def test_corrupted_segment_is_excluded_and_reported(room30: Path) -> None:
 
     res = run_consistency(plain, cfg, tcfg, prepared=(cuts, segs))
 
-    # Detected as unreliable: nothing ties segment k into the final graph.
-    n_odo = cuts.n - 1
+    # Detected as unreliable: no loop hypothesis on k, both odometry edges rejected.
+    assert not any(k in (h.i, h.j) for h in res.hypotheses)
     limit = math.sqrt(cfg.graph.tls_c2)
     assert res.residual[k - 1] > limit and res.residual[k] > limit
-    for m, h in enumerate(res.hypotheses):
-        if k in (h.i, h.j):
-            assert res.weights[n_odo + m] < 0.5 or res.fs_rejected[n_odo + m]
     assert res.status[k] == 2  # excluded
     assert np.count_nonzero(res.status) == 1
     out = write_outputs(room30, plain, res, cfg, tcfg, 0.0)

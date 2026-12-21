@@ -16,6 +16,7 @@ from jaxtyping import Float32, Float64, Int64
 
 from twinlidar import _libs
 from twinlidar.consistency.config import RegistrationConfig
+from twinlidar.conventions import se3_inverse
 from twinlidar.init.voxel_map import voxel_keys
 
 
@@ -90,7 +91,8 @@ class Registration:
         n_inliers: of those, points with a target neighbour within ``inlier_m``.
         inlier_fraction: n_inliers / n_overlap (0 when n_overlap is 0).
         rms_m: RMS point-to-plane distance of the inlier pairs (m).
-        accepted: passes the acceptance test of sec:hypotheses.
+        inlier_fraction_rev, rms_rev_m: the same with source and target swapped.
+        accepted: passes the acceptance test of sec:hypotheses in both directions.
         converged: GICP converged.
     """
 
@@ -102,6 +104,8 @@ class Registration:
     n_inliers: int
     inlier_fraction: float
     rms_m: float
+    inlier_fraction_rev: float
+    rms_rev_m: float
     accepted: bool
     converged: bool
 
@@ -153,6 +157,8 @@ def gicp(
             0,
             0.0,
             float("inf"),
+            0.0,
+            float("inf"),
             False,
             False,
         )
@@ -167,9 +173,15 @@ def gicp(
         max_iterations=cfg.gicp_max_iterations,
     )
     t_ts = np.asarray(r.T_target_source, dtype=np.float64)
+    # Acceptance in both directions (sec:hypotheses): one direction passes when the target
+    # is space-filling noise, since every source point then has a close neighbour.
     n_ov, n_in, rms = evaluate_alignment(target, source, t_ts, cfg)
     frac = n_in / n_ov if n_ov else 0.0
-    ok = frac > cfg.min_inlier_fraction and rms < cfg.max_rms_m
+    n_ov_r, n_in_r, rms_r = evaluate_alignment(source, target, se3_inverse(t_ts), cfg)
+    frac_r = n_in_r / n_ov_r if n_ov_r else 0.0
+    ok = all(
+        f > cfg.min_inlier_fraction and r < cfg.max_rms_m for f, r in ((frac, rms), (frac_r, rms_r))
+    )
     return Registration(
         t_ts,
         np.asarray(r.H, dtype=np.float64),
@@ -179,6 +191,8 @@ def gicp(
         n_in,
         float(frac),
         rms,
+        float(frac_r),
+        rms_r,
         bool(ok),
         bool(r.converged),
     )

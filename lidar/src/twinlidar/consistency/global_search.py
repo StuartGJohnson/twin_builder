@@ -4,9 +4,8 @@ Clouds are expressed in gravity-aligned frames G (+z up), so the relative pose i
 psi and a translation t: q = R_z(psi) p + t (eq:4dof). Correspondences come from FPFH
 features (Open3D) on 0.2 m clouds; a gravity pre-filter keeps pairs compatible with
 many others; a two-point RANSAC with truncated least-squares scoring finds the yaw and
-translation; the best distinct solutions are returned for GICP refinement. When none is
-accepted, the caller retries with the widened correspondences (k nearest neighbours,
-larger draw cap).
+translation; the best distinct solutions are returned for GICP refinement. There is no
+fallback search: a pair whose solutions all fail acceptance gets no edge.
 """
 
 from __future__ import annotations
@@ -58,39 +57,22 @@ def feature_cloud(x_g: np.ndarray, voxel_m: float, cfg: GlobalSearchConfig) -> F
 
 
 def correspondences(
-    src: FeatureCloud, dst: FeatureCloud, k: int
+    src: FeatureCloud, dst: FeatureCloud
 ) -> tuple[Int64[np.ndarray, " K"], Int64[np.ndarray, " K"]]:
-    """Index pairs (source, target) matched in feature space.
-
-    k = 1: mutual nearest neighbours. k > 1 (widened retry): the k nearest target
-    features of each source point and the k nearest source features of each target
-    point, deduplicated.
-    """
+    """Index pairs (source, target) that are mutual nearest neighbours in feature space."""
     if src.points.shape[0] == 0 or dst.points.shape[0] == 0:
         e = np.zeros(0, dtype=np.int64)
         return e, e
     sp = _libs.spatial()
     t_dst = sp.cKDTree(dst.features)
     t_src = sp.cKDTree(src.features)
-    if k <= 1:
-        _, fwd = t_dst.query(src.features, k=1)
-        _, bwd = t_src.query(dst.features, k=1)
-        fwd = np.asarray(fwd, dtype=np.int64)
-        bwd = np.asarray(bwd, dtype=np.int64)
-        i = np.arange(src.points.shape[0], dtype=np.int64)
-        mutual = bwd[fwd] == i
-        return i[mutual], fwd[mutual]
-    kk_d = min(k, dst.points.shape[0])
-    kk_s = min(k, src.points.shape[0])
-    _, fwd = t_dst.query(src.features, k=kk_d)
-    _, bwd = t_src.query(dst.features, k=kk_s)
-    fwd = np.asarray(fwd, dtype=np.int64).reshape(src.points.shape[0], kk_d)
-    bwd = np.asarray(bwd, dtype=np.int64).reshape(dst.points.shape[0], kk_s)
-    n_src, n_dst = int(src.points.shape[0]), int(dst.points.shape[0])
-    a = np.concatenate([np.repeat(np.arange(n_src, dtype=np.int64), kk_d), bwd.ravel()])
-    b = np.concatenate([fwd.ravel(), np.repeat(np.arange(n_dst, dtype=np.int64), kk_s)])
-    pairs = np.unique(np.c_[a, b], axis=0)
-    return pairs[:, 0].astype(np.int64), pairs[:, 1].astype(np.int64)
+    _, fwd = t_dst.query(src.features, k=1)
+    _, bwd = t_src.query(dst.features, k=1)
+    fwd = np.asarray(fwd, dtype=np.int64)
+    bwd = np.asarray(bwd, dtype=np.int64)
+    i = np.arange(src.points.shape[0], dtype=np.int64)
+    mutual = bwd[fwd] == i
+    return i[mutual], fwd[mutual]
 
 
 def gravity_prefilter(
@@ -252,16 +234,17 @@ def search_4dof(
     dst: FeatureCloud,
     cfg: GlobalSearchConfig,
     rng: np.random.Generator,
-    widened: bool = False,
 ) -> list[Solution4]:
-    """Best distinct 4-DoF solutions T_GdstGsrc (normal search, or the widened retry)."""
-    k = cfg.retry_k if widened else 1
-    draws = cfg.retry_max_draws if widened else cfg.max_draws
-    i, j = correspondences(src, dst, k)
-    if i.shape[0] < 2:
+    """Best distinct 4-DoF solutions T_GdstGsrc (sec:hypotheses).
+
+    Empty when fewer than ``min_prefilter_pairs`` correspondences survive the gravity
+    pre-filter: the feature matches are then treated as noise.
+    """
+    i, j = correspondences(src, dst)
+    if i.shape[0] < cfg.min_prefilter_pairs:
         return []
     p, q = src.points[i], dst.points[j]
-    if widened:  # the widened retry runs without the pre-filter (sec:hypotheses)
-        return ransac_4dof(p, q, cfg, draws, rng)
     keep = gravity_prefilter(p, q, cfg.tau_z_m, cfg.tau_d_m)
-    return ransac_4dof(p[keep], q[keep], cfg, draws, rng)
+    if np.count_nonzero(keep) < cfg.min_prefilter_pairs:
+        return []
+    return ransac_4dof(p[keep], q[keep], cfg, cfg.max_draws, rng)

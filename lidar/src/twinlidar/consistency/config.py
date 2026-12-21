@@ -58,8 +58,7 @@ class GlobalSearchConfig:
     distinct_yaw_deg: float
     distinct_m: float
     keep: int
-    retry_k: int
-    retry_max_draws: int
+    min_prefilter_pairs: int
     seed: int
 
 

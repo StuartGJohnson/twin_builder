@@ -44,8 +44,7 @@ global_search:          # sec:hypotheses, Gravity-aware 4-DoF search
   distinct_yaw_deg: 10.0        # [S]
   distinct_m: 1.0               # [S]
   keep: 3                       # [S] best distinct solutions
-  retry_k: 3                    # [S] widened retry: k nearest FPFH neighbours
-  retry_max_draws: 20000        # [S]
+  min_prefilter_pairs: 10       # [S] fewer survivors: matches are noise, no hypothesis
   seed: 0                       # [S]
 
 graph:                  # sec:pose-graph
