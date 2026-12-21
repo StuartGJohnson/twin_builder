@@ -126,7 +126,14 @@ truth with median 4.2 and 95th percentile 12.3 (the $\chi^2_6$ values are 5.35 a
 that fall inside the target's occupied 0.5\,m voxels. The gravity-aligned frame
 $G_j$ has world axes, centred at the segment anchor. Segment cuts are placed greedily:
 walk forward from the last cut and cut at the first suspect window between 1 and
-3\,s, or at 2\,s if there is none.
+3\,s, or at 2\,s if there is none; no cut may leave less than 1\,s before the end of
+the session.
+
+\paragraph{Symmetric scenes.} In a near-symmetric room, local GICP can slide about
+1.1\,m along the symmetric axis and still pass the acceptance test (synthetic room:
+inlier fraction 0.91, RMS 11\,mm). The acceptance test cannot tell; such slides are
+rejected later, by the robust pose graph (12--14 per 60\,s synthetic room run) and by
+free space (a 1\,m shift scores a median violation rate of about 0.36).
 
 \section{Robust pose graph}
 \label{sec:pose-graph}
@@ -180,10 +187,12 @@ still ranked by rate, and the robust pose graph catches the rest.
 \open{Instead of a hard point minimum, discount each surfel by its normal uncertainty
 (as in \cref{eq:body-normal-safe}), which may keep more catching power; try if real
 data shows wrong edges slipping through.} The violation rate $v_{ij}$ is the
-number of violations divided by the number of rays of $i$ that pass within 0.07\,m of
-any surfel of $j$, computed in both directions. An edge with
-$\max(v_{ij},v_{ji})>0.05$ is rejected and the graph re-solved; among competing
-hypotheses, the one with the lowest violation rate is kept.
+number of violations divided by the number of rays of $i$ that reach a surfel of
+$j$ (meet its disc with $s^\ast>0$ and end no more than $m$ in front of it), computed
+in both directions. An edge with $\max(v_{ij},v_{ji})>0.05$ is rejected and the graph
+re-solved, for at most 5 reject-and-re-solve rounds; among competing hypotheses, the
+one with the lowest violation rate is kept. Hypotheses without a free-space verdict
+(too few reaching rays) are not ranked and are left to the robust pose graph.
 \assume{Thin and transparent structures (glass, railings, foliage) produce honest
 violations; a 5\% rate threshold tolerates them in typical scenes.}
 
@@ -218,10 +227,19 @@ from Open3D; own 4-DoF RANSAC (\cref{eq:4dof}) with widened retry;
 1\,m; acceptance (0.3 inliers, 5\,cm RMS); TLS threshold 12.59; surfel radius
 0.07\,m; surfel minimum 20 points; at least 50 reaching rays per direction;
 violation threshold 0.05; free-space range limit 8\,m and incidence limit
-$80^\circ$; free-space rays subsampled to one per 0.1\,m cell; FPFH with normals from
-10 neighbours and feature radii 0.5 and 1.0\,m; random seed 0; GICP maximum correspondence distance 0.5\,m, 30 iterations.\\[2pt]
+$80^\circ$; free-space rays subsampled to one per 0.1\,m cell; FPFH normals from
+neighbours within 0.5\,m (at most 30), feature radius 1.0\,m (at most 100); GICP
+covariances from 10 neighbours; random seed 0; GICP maximum correspondence distance 0.5\,m, 30 iterations.\\[2pt]
 \textbf{Tests:} synthetic loop with an injected 0.5\,m, $10^\circ$ error in one
-segment: the segment is restored to within 2\,cm and $0.5^\circ$; correct edges in
+segment (yaw about the vertical plus a horizontal shift, consistent with roll and
+pitch being known after initialisation; both adjacent cuts marked suspect, as
+\cref{ch:init} would flag them): the segment is restored to within 2\,cm and
+$0.5^\circ$; the same with a 2\,m, $90^\circ$ yaw error, beyond GICP's pull-in range,
+so that the 4-DoF global search must recover it; a low-overlap loop pair on which the
+normal 4-DoF search fails and the widened retry succeeds; a corrupted segment (its
+returns replaced by noise) is detected as unreliable, fails re-registration and is
+excluded and reported, and a segment with a moderate error that its odometry edges
+reject is re-registered to its neighbours; correct edges in
 the room and corridor pass the free-space check at the true pose; in the corridor, a
 deliberately wrong hypothesis that is flipped by $180^\circ$ or shifted laterally is
 rejected by free space (a shift along the corridor axis is not expected to be);
