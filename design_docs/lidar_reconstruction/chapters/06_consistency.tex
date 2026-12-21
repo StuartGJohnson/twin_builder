@@ -148,7 +148,7 @@ two methods is reported. The PCM cross-check is optional and not part of v1.
 Pose-graph consistency can still accept a wrong placement when the scene is
 repetitive. Every accepted loop edge, and every pair of competing hypotheses, is
 therefore checked against free space. Segment $j$'s cloud yields surfels: 0.1\,m
-voxels with at least 5 points and a planar fit that also passes the extent test of
+voxels with at least 20 points and a planar fit (thickness $\sqrt{\lambda_0}<2$\,cm) that also passes the extent test of
 \cref{eq:init-planarity}, $\lambda_1>(s/10)^2$ for voxel size $s$ (a voxel holding a
 single scan line has an undetermined normal: tilts of up to $44^\circ$ were seen on
 flat synthetic walls), each with centre $\vect{c}$, normal $\vect{n}$ and radius
@@ -166,7 +166,20 @@ return's \emph{depth behind the surfel plane}, not with the distance along the r
 grazing incidence ordinary range noise puts a return several centimetres past a floor
 along the ray while it lies only millimetres behind it. Only rays with range up to
 $r_\text{fs}=8$\,m and incidence $|\vect{n}^\top\vect{u}|>\cos 80^\circ$ are counted;
-beyond that, surfel tilt errors dominate. The violation rate $v_{ij}$ is the
+beyond that, surfel tilt errors dominate. A rate $v_{ij}$ is used only if at least 50
+rays of $i$ reach surfels of $j$; otherwise that direction gives no verdict.
+
+The 20-point minimum is set by normal noise: with 5--10 points per 0.1\,m voxel and
+about 6\,mm of range noise the normal scatters by about $8^\circ$, and on flat
+synthetic corridor walls 16\% of such surfels were tilted by more than $10^\circ$.
+Measured on 60\,s synthetic sessions (correct edges wrongly rejected / wrong 0.3\,m
+lateral edges caught by the threshold alone): 5 points, corridor 5/92 and 73/92;
+20 points with 50 reaching rays, corridor 0/92 and 53/92, room 0/51 and 44/51.
+Fewer wrong edges are caught by the threshold alone, but competing hypotheses are
+still ranked by rate, and the robust pose graph catches the rest.
+\open{Instead of a hard point minimum, discount each surfel by its normal uncertainty
+(as in \cref{eq:body-normal-safe}), which may keep more catching power; try if real
+data shows wrong edges slipping through.} The violation rate $v_{ij}$ is the
 number of violations divided by the number of rays of $i$ that pass within 0.07\,m of
 any surfel of $j$, computed in both directions. An edge with
 $\max(v_{ij},v_{ji})>0.05$ is rejected and the graph re-solved; among competing
@@ -203,8 +216,10 @@ from Open3D; own 4-DoF RANSAC (\cref{eq:4dof}) with widened retry;
 \texttt{gtsam::GncOptimizer}.\\[2pt]
 \textbf{Parameters:} segment length 2\,s (1--3\,s); overlap threshold 0.2 and margin
 1\,m; acceptance (0.3 inliers, 5\,cm RMS); TLS threshold 12.59; surfel radius
-0.07\,m; violation threshold 0.05; free-space range limit 8\,m and incidence limit
-$80^\circ$; GICP maximum correspondence distance 0.5\,m, 30 iterations.\\[2pt]
+0.07\,m; surfel minimum 20 points; at least 50 reaching rays per direction;
+violation threshold 0.05; free-space range limit 8\,m and incidence limit
+$80^\circ$; free-space rays subsampled to one per 0.1\,m cell; FPFH with normals from
+10 neighbours and feature radii 0.5 and 1.0\,m; random seed 0; GICP maximum correspondence distance 0.5\,m, 30 iterations.\\[2pt]
 \textbf{Tests:} synthetic loop with an injected 0.5\,m, $10^\circ$ error in one
 segment: the segment is restored to within 2\,cm and $0.5^\circ$; correct edges in
 the room and corridor pass the free-space check at the true pose; in the corridor, a
