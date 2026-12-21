@@ -60,7 +60,7 @@ is computed:
         0.1\,m.
   \item \textbf{Global}, when the local result fails the acceptance test or the
         initial pose is untrusted (either segment adjacent to a suspect cut): the
-        gravity-aware 4-DoF search below, with a widened retry as fallback, then GICP
+        gravity-aware 4-DoF search below, then GICP
         refinement. The top three distinct solutions are kept as separate hypotheses.
 \end{enumerate}
 
@@ -86,10 +86,9 @@ impossible.
         $\big|\norm{\vect{q}_l-\vect{q}_k}-\norm{\vect{p}_l-\vect{p}_k}\big|<\tau_d$.
         Each pair counts the pairs compatible with it; pairs whose count is below
         half the largest count are dropped. This is a cheap one-dimensional stand-in
-        for a max-clique search. It is used in the normal search only, not in the
-        widened retry below, where it hurt both accuracy and speed (40 synthetic room
-        pairs: correct best solution 31/40 with it against 38/40 without, 321\,s
-        against 21\,s).
+        for a max-clique search. If fewer than 10 pairs survive, the feature matches
+        are treated as noise and the global search returns no hypothesis for this
+        pair.
   \item \textbf{Two-point solver.} For a sample $k,l$ with horizontal separation of
         at least 0.5\,m, let $\vect{a}$ and $\vect{b}$ be the horizontal parts of
         $\vect{p}_l-\vect{p}_k$ and $\vect{q}_l-\vect{q}_k$. Then
@@ -106,16 +105,22 @@ impossible.
 \assume{4-DoF search defaults: $\tau_z=0.1$\,m, $\tau_d=0.2$\,m; segment roll and
 pitch errors below $1^\circ$ after initialisation.}
 
-\paragraph{Fallback: widened retry.} When no 4-DoF hypothesis passes the acceptance
-test (typically low-overlap loop closures), the search is repeated with wider
-correspondences: the $k=3$ nearest FPFH neighbours of each point instead of mutual
-nearest neighbours only, \emph{without} the gravity pre-filter, and the draw cap raised to
-20\,000. If that also fails, the pair gets no edge; the pose graph tolerates missing
-loop closures. TEASER++ \citep{yang2020teaser} and KISS-Matcher
+\paragraph{No fallback search.} When no 4-DoF hypothesis passes the acceptance test,
+the pair gets no edge; the pose graph tolerates missing loop closures. An earlier
+draft retried with wider correspondences ($k=3$ nearest FPFH neighbours, no
+pre-filter, 20\,000 draws). On synthetic data it almost never ran, because the normal
+search nearly always returns something that passes acceptance (0 retries over 773
+corridor and clutter pairs started 3\,m, $120^\circ$ off, and over a 60\,s room), and
+when it did run it was never right (7 retries on 48 pairs cut to 15--50\% overlap,
+none correct). It was therefore dropped. TEASER++ \citep{yang2020teaser} and KISS-Matcher
 \citep{lim2025kissmatcher} are not used: both include the GPL-licensed PMC
 max-clique library (KISS-Matcher 1.0.2 links it statically).
 A hypothesis is accepted for the graph when its GICP inlier fraction (pairs within
-0.1\,m) exceeds 0.3 and its RMS point-to-plane error is below 5\,cm. Its information
+0.1\,m) exceeds 0.3 and its RMS point-to-plane error is below 5\,cm, \emph{in both
+directions}: the test is repeated with source and target swapped. One direction is
+not enough: when the target is space-filling noise (a corrupted segment), every
+source point has a close neighbour, and registrations to it passed with inlier
+fraction 0.84 and RMS 42\,mm. Its information
 matrix is the GICP Gauss--Newton Hessian times $\kappa_\text{info}$, chosen so that the normalised residual of a
 correct registration is about one.
 \assume{$\kappa_\text{info}=0.03$: on synthetic data this gives loop-edge $\chi^2$ against
@@ -221,7 +226,7 @@ which smooths the joins between segments. This spline initialises plane refineme
 corrected spline; per-segment status (trusted, re-registered, excluded); accepted
 edges with residuals; free-space violation rates.\\[2pt]
 \textbf{Libraries:} GICP from \texttt{small\_gicp}; FPFH
-from Open3D; own 4-DoF RANSAC (\cref{eq:4dof}) with widened retry;
+from Open3D; own 4-DoF RANSAC (\cref{eq:4dof});
 \texttt{gtsam::GncOptimizer}.\\[2pt]
 \textbf{Parameters:} segment length 2\,s (1--3\,s); overlap threshold 0.2 and margin
 1\,m; acceptance (0.3 inliers, 5\,cm RMS); TLS threshold 12.59; surfel radius
@@ -235,11 +240,11 @@ segment (yaw about the vertical plus a horizontal shift, consistent with roll an
 pitch being known after initialisation; both adjacent cuts marked suspect, as
 \cref{ch:init} would flag them): the segment is restored to within 2\,cm and
 $0.5^\circ$; the same with a 2\,m, $90^\circ$ yaw error, beyond GICP's pull-in range,
-so that the 4-DoF global search must recover it; a low-overlap loop pair on which the
-normal 4-DoF search fails and the widened retry succeeds; a corrupted segment (its
+so that the 4-DoF global search must recover it; a corrupted segment (its
 returns replaced by noise) is detected as unreliable, fails re-registration and is
-excluded and reported, and a segment with a moderate error that its odometry edges
-reject is re-registered to its neighbours; correct edges in
+excluded and reported, with no hypothesis involving it accepted in either direction;
+a segment with a moderate error that its odometry edges reject is re-registered to
+its neighbours; correct edges in
 the room and corridor pass the free-space check at the true pose; in the corridor, a
 deliberately wrong hypothesis that is flipped by $180^\circ$ or shifted laterally is
 rejected by free space (a shift along the corridor axis is not expected to be);
