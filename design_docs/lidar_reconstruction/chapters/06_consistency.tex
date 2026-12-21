@@ -45,7 +45,8 @@ candidate when
   \frac{|O_i\cap O_j|}{\min(|O_i|,|O_j|)}>0.2 .
 \end{equation}
 Because the initial poses may be wrong, the search also includes pairs whose
-occupancy footprints overlap after expanding each $O_j$ by a margin of 1\,m, and
+occupancy footprints overlap after expanding each $O_j$ by a margin of 1\,m
+(computed on dilated voxel sets), and
 pairs selected by place recognition on descriptors of the segment clouds
 (deferred to a later version; \open{Is place recognition needed for the expected
 recordings, or is overlap with a 1\,m margin enough?}).
@@ -85,7 +86,10 @@ impossible.
         $\big|\norm{\vect{q}_l-\vect{q}_k}-\norm{\vect{p}_l-\vect{p}_k}\big|<\tau_d$.
         Each pair counts the pairs compatible with it; pairs whose count is below
         half the largest count are dropped. This is a cheap one-dimensional stand-in
-        for a max-clique search.
+        for a max-clique search. It is used in the normal search only, not in the
+        widened retry below, where it hurt both accuracy and speed (40 synthetic room
+        pairs: correct best solution 31/40 with it against 38/40 without, 321\,s
+        against 21\,s).
   \item \textbf{Two-point solver.} For a sample $k,l$ with horizontal separation of
         at least 0.5\,m, let $\vect{a}$ and $\vect{b}$ be the horizontal parts of
         $\vect{p}_l-\vect{p}_k$ and $\vect{q}_l-\vect{q}_k$. Then
@@ -105,15 +109,24 @@ pitch errors below $1^\circ$ after initialisation.}
 \paragraph{Fallback: widened retry.} When no 4-DoF hypothesis passes the acceptance
 test (typically low-overlap loop closures), the search is repeated with wider
 correspondences: the $k=3$ nearest FPFH neighbours of each point instead of mutual
-nearest neighbours only, the same gravity pre-filter, and the draw cap raised to
+nearest neighbours only, \emph{without} the gravity pre-filter, and the draw cap raised to
 20\,000. If that also fails, the pair gets no edge; the pose graph tolerates missing
 loop closures. TEASER++ \citep{yang2020teaser} and KISS-Matcher
 \citep{lim2025kissmatcher} are not used: both include the GPL-licensed PMC
 max-clique library (KISS-Matcher 1.0.2 links it statically).
 A hypothesis is accepted for the graph when its GICP inlier fraction (pairs within
 0.1\,m) exceeds 0.3 and its RMS point-to-plane error is below 5\,cm. Its information
-matrix is the GICP Gauss--Newton Hessian, scaled so that the normalised residual of a
+matrix is the GICP Gauss--Newton Hessian times $\kappa_\text{info}$, chosen so that the normalised residual of a
 correct registration is about one.
+\assume{$\kappa_\text{info}=0.03$: on synthetic data this gives loop-edge $\chi^2$ against
+truth with median 4.2 and 95th percentile 12.3 (the $\chi^2_6$ values are 5.35 and
+12.59). It is recalibrated on real data.}
+
+\paragraph{Implementation details.} The inlier fraction is counted over source points
+that fall inside the target's occupied 0.5\,m voxels. The gravity-aligned frame
+$G_j$ has world axes, centred at the segment anchor. Segment cuts are placed greedily:
+walk forward from the last cut and cut at the first suspect window between 1 and
+3\,s, or at 2\,s if there is none.
 
 \section{Robust pose graph}
 \label{sec:pose-graph}
@@ -128,30 +141,47 @@ freedom). Odometry edges at trusted cuts are declared known inliers. Competing
 hypotheses for one pair enter as separate edges; at most one of them can be
 consistent with the rest. As a cross-check, pairwise consistency maximisation (PCM)
 \citep{mangelson2018pcm} may be run on the hypothesis set; disagreement between the
-two methods is reported.
+two methods is reported. The PCM cross-check is optional and not part of v1.
 
 \section{Free-space verification}
 \label{sec:fs-verification}
 Pose-graph consistency can still accept a wrong placement when the scene is
 repetitive. Every accepted loop edge, and every pair of competing hypotheses, is
 therefore checked against free space. Segment $j$'s cloud yields surfels: 0.1\,m
-voxels with at least 5 points and a planar fit, each with centre $\vect{c}$, normal
-$\vect{n}$ and radius $0.07$\,m. A return of segment $i$ with origin $\vect{o}$,
+voxels with at least 5 points and a planar fit that also passes the extent test of
+\cref{eq:init-planarity}, $\lambda_1>(s/10)^2$ for voxel size $s$ (a voxel holding a
+single scan line has an undetermined normal: tilts of up to $44^\circ$ were seen on
+flat synthetic walls), each with centre $\vect{c}$, normal $\vect{n}$ and radius
+$0.07$\,m. A return of segment $i$ with origin $\vect{o}$,
 direction $\vect{u}$ and range $r$ \emph{violates} surfel $(\vect{c},\vect{n})$ when the
 ray meets the surfel's disc before the return:
 \begin{equation}
   s^\ast=\frac{\vect{n}^\top(\vect{c}-\vect{o})}{\vect{n}^\top\vect{u}},\qquad
-  0<s^\ast<r-m,\qquad
+  s^\ast>0,\qquad (r-s^\ast)\,\big|\vect{n}^\top\vect{u}\big|>m,\qquad
   \norm{\vect{o}+s^\ast\vect{u}-\vect{c}}<0.07\,\text{m},
   \label{eq:fs-violation}
 \end{equation}
-with margin $m=\max(3\sigma_{n},\,0.05\,\text{m})$. The violation rate $v_{ij}$ is the
+with margin $m=\max(3\sigma_{n},\,0.05\,\text{m})$. The margin is compared with the
+return's \emph{depth behind the surfel plane}, not with the distance along the ray: at
+grazing incidence ordinary range noise puts a return several centimetres past a floor
+along the ray while it lies only millimetres behind it. Only rays with range up to
+$r_\text{fs}=8$\,m and incidence $|\vect{n}^\top\vect{u}|>\cos 80^\circ$ are counted;
+beyond that, surfel tilt errors dominate. The violation rate $v_{ij}$ is the
 number of violations divided by the number of rays of $i$ that pass within 0.07\,m of
 any surfel of $j$, computed in both directions. An edge with
 $\max(v_{ij},v_{ji})>0.05$ is rejected and the graph re-solved; among competing
 hypotheses, the one with the lowest violation rate is kept.
 \assume{Thin and transparent structures (glass, railings, foliage) produce honest
 violations; a 5\% rate threshold tolerates them in typical scenes.}
+
+\paragraph{What free space can and cannot decide.} Free space separates hypotheses that
+put surfaces where another segment saw empty space: lateral shifts, flips and wrong
+rooms (synthetic room: median rates 0.007 at the true pose, 0.25 at a 0.3\,m shift).
+It cannot separate hypotheses along a degenerate direction, such as a shift along a
+featureless corridor, because every such hypothesis explains the same free space
+(synthetic corridor: 0.020 true, 0.029 for a 1\,m shift along the axis). Along such
+directions the edge's GICP information is small anyway, and the pose graph relies on
+the odometry edges and the IMU.
 
 \section{Bad segments and the output trajectory}
 A segment whose odometry edges both end up with normalised residual above
@@ -173,9 +203,12 @@ from Open3D; own 4-DoF RANSAC (\cref{eq:4dof}) with widened retry;
 \texttt{gtsam::GncOptimizer}.\\[2pt]
 \textbf{Parameters:} segment length 2\,s (1--3\,s); overlap threshold 0.2 and margin
 1\,m; acceptance (0.3 inliers, 5\,cm RMS); TLS threshold 12.59; surfel radius
-0.07\,m; violation threshold 0.05.\\[2pt]
+0.07\,m; violation threshold 0.05; free-space range limit 8\,m and incidence limit
+$80^\circ$; GICP maximum correspondence distance 0.5\,m, 30 iterations.\\[2pt]
 \textbf{Tests:} synthetic loop with an injected 0.5\,m, $10^\circ$ error in one
-segment: the segment is restored to within 2\,cm and $0.5^\circ$; a repetitive
-corridor with a deliberately wrong hypothesis: the hypothesis is rejected by free
-space; graph solution unchanged when all hypotheses are correct.
+segment: the segment is restored to within 2\,cm and $0.5^\circ$; correct edges in
+the room and corridor pass the free-space check at the true pose; in the corridor, a
+deliberately wrong hypothesis that is flipped by $180^\circ$ or shifted laterally is
+rejected by free space (a shift along the corridor axis is not expected to be);
+graph solution unchanged when all hypotheses are correct.
 \end{implbox}
