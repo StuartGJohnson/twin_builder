@@ -27,14 +27,14 @@ registration:           # sec:hypotheses
   max_rms_m: 0.05               # [S] RMS point-to-plane
   gicp_max_correspondence_m: 0.5  # [S] GICP correspondence gate
   gicp_max_iterations: 30       # [S]
-  gicp_neighbours: 10           # [I] covariance estimation
+  gicp_neighbours: 10           # [S] GICP covariances from 10 neighbours
   info_scale: 0.03              # [A] kappa_info on the residual-scaled GICP Hessian
 
 global_search:          # sec:hypotheses, Gravity-aware 4-DoF search
   fpfh_normal_radius_m: 0.5     # [S] FPFH normals: neighbours within this radius ...
-  fpfh_normal_max_nn: 30        # [I] ... at most this many (spec wording differs, see report)
+  fpfh_normal_max_nn: 30        # [S] ... at most this many
   fpfh_feature_radius_m: 1.0    # [S]
-  fpfh_feature_max_nn: 100      # [I]
+  fpfh_feature_max_nn: 100      # [S]
   tau_z_m: 0.1                  # [A]
   tau_d_m: 0.2                  # [A]
   min_separation_m: 0.5         # [S] horizontal separation of a sample
@@ -61,6 +61,7 @@ free_space:             # sec:fs-verification
   max_range_m: 8.0              # [S] r_fs: longer rays are not counted
   max_incidence_deg: 80.0       # [S] only |n.u| > cos(80 deg) counts
   max_violation_rate: 0.05      # [A]
+  max_rounds: 5                 # [S] reject-and-re-solve rounds
   min_reach_rays: 50            # [S] fewer reaching rays: that direction gives no verdict
   ray_cell_m: 0.1               # [S] rays subsampled to one per 0.1 m cell per segment
 

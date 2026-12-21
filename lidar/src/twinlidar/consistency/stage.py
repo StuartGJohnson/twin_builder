@@ -28,6 +28,7 @@ from twinlidar.consistency.freespace import Surfels, subsample_rays, surfels, vi
 from twinlidar.consistency.hypotheses import (
     Hypothesis,
     PairLog,
+    SegmentClouds,
     candidate_pairs,
     hypotheses_for_pair,
     hypothesis_edges,
@@ -60,7 +61,6 @@ from twinlidar.trajectory.fit import FitResult, ImuSamples, fit_to_poses, imu_ga
 from twinlidar.trajectory.io import Trajectory, load_trajectory, save_trajectory
 from twinlidar.trajectory.spline import Spline
 
-_MAX_FS_ROUNDS: int = 5  # [I] free-space rejection and re-solve rounds
 STATUS: tuple[str, ...] = ("trusted", "re-registered", "excluded")
 
 
@@ -193,6 +193,30 @@ def prepare_segments(inp: ConsistencyInput, cfg: ConsistencyConfig) -> tuple[Cut
     return cuts, build_segments(data, sp, cuts)
 
 
+def generate_hypotheses(
+    cuts: Cuts,
+    segs: list[Segment],
+    cfg: ConsistencyConfig,
+    clouds: SegmentClouds | None = None,
+) -> tuple[list[Hypothesis], list[PairLog]]:
+    """Hypotheses for every overlap candidate pair, from the segments' anchors
+    (sec:hypotheses); segments next to a suspect cut also get the 4-DoF search."""
+    clouds = clouds or segment_clouds(segs, cfg)
+    t_ws0 = np.stack([s.t_ws for s in segs])
+    untrusted = cuts.untrusted()
+    occ = occupancy(segs, t_ws0, cfg.overlap.voxel_m)
+    hyps: list[Hypothesis] = []
+    logs: list[PairLog] = []
+    for i, j, ratio in candidate_pairs(occ, cfg.overlap):
+        log = PairLog(i, j, ratio)
+        init_ij = se3_inverse(t_ws0[i]) @ t_ws0[j]
+        hyps += hypotheses_for_pair(
+            i, j, clouds, init_ij, bool(untrusted[i] or untrusted[j]), cfg, log
+        )
+        logs.append(log)
+    return hyps, logs
+
+
 def run_consistency(
     inp: ConsistencyInput,
     cfg: ConsistencyConfig,
@@ -201,6 +225,7 @@ def run_consistency(
     gravity_m_s2: float = GRAVITY,
     extra_hypotheses: list[Hypothesis] | None = None,
     prepared: tuple[Cuts, list[Segment]] | None = None,
+    hypotheses: tuple[list[Hypothesis], list[PairLog]] | None = None,
 ) -> ConsistencyResult:
     """Chapter 6 on one session.
 
@@ -214,28 +239,20 @@ def run_consistency(
             deliberately wrong ones here).
         prepared: cuts and segments from :func:`prepare_segments` (default: built
             here); a segment's ``t_ws`` is its initial anchor in the graph.
+        hypotheses: hypotheses and pair logs from :func:`generate_hypotheses` for these
+            segments (default: generated here).
     """
     icfg = icfg or load_init_config()
     data, sp = inp.data, inp.initial.spline
     cuts, segs = prepare_segments(inp, cfg) if prepared is None else prepared
     t_ws0 = np.stack([s.t_ws for s in segs])
     anchor_ns = np.array([s.anchor_ns for s in segs], dtype=np.int64)
-    untrusted = cuts.untrusted()
 
     # Edges: odometry, then hypotheses of every overlap candidate.
     odo = odometry_edges(t_ws0, anchor_ns, cuts.suspect_cut, cfg.odometry)
     clouds = segment_clouds(segs, cfg)
-    occ = occupancy(segs, t_ws0, cfg.overlap.voxel_m)
-    hyps: list[Hypothesis] = []
-    logs: list[PairLog] = []
-    for i, j, ratio in candidate_pairs(occ, cfg.overlap):
-        log = PairLog(i, j, ratio)
-        init_ij = se3_inverse(t_ws0[i]) @ t_ws0[j]
-        hyps += hypotheses_for_pair(
-            i, j, clouds, init_ij, bool(untrusted[i] or untrusted[j]), cfg, log
-        )
-        logs.append(log)
-    hyps += extra_hypotheses or []
+    hyps, logs = generate_hypotheses(cuts, segs, cfg, clouds) if hypotheses is None else hypotheses
+    hyps = [*hyps, *(extra_hypotheses or [])]
     loops = hypothesis_edges(hyps)
     edges = Edges.concat(odo, loops)
     n_odo = odo.n
@@ -255,7 +272,7 @@ def run_consistency(
         return float(fs_rate[e])
 
     sol = solve_graph(t_ws0, edges.subset(active), cfg.graph, tcfg.priors)
-    for _ in range(_MAX_FS_ROUNDS):
+    for _ in range(cfg.free_space.max_rounds):
         w = np.zeros(edges.n)
         w[active] = sol.weights
         drop = np.zeros(edges.n, dtype=bool)
@@ -264,7 +281,9 @@ def run_consistency(
             members = loop_idx[(edges.group[loop_idx] == g) & active[loop_idx]]
             if members.shape[0] > 1:  # competing hypotheses: keep the lowest rate
                 rates = np.array([rate(int(e)) for e in members])
-                ranked = members[~np.isnan(rates)]  # [I] no verdict: left to the graph
+                ranked = members[
+                    ~np.isnan(rates)
+                ]  # no verdict: left to the graph (sec:fs-verification)
                 if ranked.shape[0] > 1:
                     best = int(ranked[int(np.argmin(rates[~np.isnan(rates)]))])
                     drop[ranked[ranked != best]] = True

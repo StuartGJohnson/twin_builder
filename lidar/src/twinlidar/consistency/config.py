@@ -79,6 +79,7 @@ class FreeSpaceConfig:
     max_range_m: float
     max_incidence_deg: float
     max_violation_rate: float
+    max_rounds: int
     min_reach_rays: int
     ray_cell_m: float
 

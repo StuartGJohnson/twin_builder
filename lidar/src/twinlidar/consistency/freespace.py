@@ -6,8 +6,8 @@ segment i (origin o, direction u, range r <= 8 m), placed in j's frame by the hy
 violates a surfel when it meets the disc before its return: s* = n^T (c - o) / n^T u,
 s* > 0, (r - s*)|n^T u| > m, |o + s* u - c| < 0.07 m, with m = max(3 sigma_n, 0.05 m)
 (eq:normal-variance) and incidence |n^T u| > cos 80 deg. The violation rate is the
-number of violating rays over the rays that reach a surfel disc, i.e. meet it with
-s* > 0 and (r - s*)|n^T u| > -m [I: "pass within 0.07 m of a surfel"].
+number of violating rays over the rays that reach a surfel: meet its disc with s* > 0
+and end no more than m in front of it, (r - s*)|n^T u| > -m.
 """
 
 from __future__ import annotations

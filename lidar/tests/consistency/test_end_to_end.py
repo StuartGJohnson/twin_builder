@@ -16,10 +16,12 @@ import pytest
 from twinlidar.consistency.config import load_consistency_config
 from twinlidar.consistency.hypotheses import Hypothesis, candidate_pairs, occupancy
 from twinlidar.consistency.registration import Registration
+from twinlidar.consistency.segments import Segment
 from twinlidar.consistency.stage import (
     ConsistencyInput,
     edge_violation_rate,
     free_space_data,
+    generate_hypotheses,
     prepare_segments,
     run_consistency,
     write_outputs,
@@ -58,7 +60,31 @@ def _pose_error(a: np.ndarray, b: np.ndarray) -> tuple[float, float]:
     )
 
 
-def test_injected_segment_error_is_restored(tmp_path: Path) -> None:
+@pytest.fixture(scope="module")
+def room30(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A 30 s synthetic room walk, shared by the segment-error tests."""
+    return _generate(tmp_path_factory.mktemp("room30") / "room", "room", 30.0)
+
+
+def _move(t_ws: np.ndarray, yaw_deg: float, shift: tuple[float, float, float]) -> np.ndarray:
+    """T_WS moved in the world: turned by ``yaw_deg`` about the vertical through its
+    origin, then shifted by ``shift`` (m)."""
+    d = np.eye(4)
+    d[:3, :3] = so3_exp(np.array([[0.0, 0.0, math.radians(yaw_deg)]]))[0]
+    c = t_ws[:3, 3]
+    d[:3, 3] = c - d[:3, :3] @ c + np.asarray(shift)
+    return d @ t_ws
+
+
+def _suspect_around(plain: ConsistencyInput) -> tuple[ConsistencyInput, int]:
+    """The input with both cuts of the middle segment marked suspect, and its index."""
+    nominal, _ = prepare_segments(plain, load_consistency_config())
+    k = nominal.n // 2
+    sus = np.array([nominal.t0_ns[k], nominal.t1_ns[k]], dtype=np.int64)
+    return replace(plain, suspect_ns=sus), k
+
+
+def test_injected_segment_error_is_restored(room30: Path) -> None:
     """Implementation box: a synthetic loop with an injected 0.5 m, 10 deg error in one
     segment; the segment is restored to within 2 cm and 0.5 deg.
 
@@ -66,24 +92,15 @@ def test_injected_segment_error_is_restored(tmp_path: Path) -> None:
     after initialisation, sec:hypotheses), and the cuts on both sides of the segment are
     suspect, as the initialiser flags such a jump (Chapter 5 implementation box).
     """
-    s = _generate(tmp_path / "room", "room", 30.0)
+    s = room30
     cfg = load_consistency_config()
     tcfg = load_trajectory_config()
-    plain = _truth_input(s)
-    nominal, _ = prepare_segments(plain, cfg)
-    k = nominal.n // 2
-    inp = replace(plain, suspect_ns=np.array([nominal.t0_ns[k], nominal.t1_ns[k]], dtype=np.int64))
+    inp, k = _suspect_around(_truth_input(s))
     cuts, segs = prepare_segments(inp, cfg)
-    assert cuts.n == nominal.n
     np.testing.assert_array_equal(np.flatnonzero(cuts.suspect_cut), [k - 1, k])
 
     true_k = segs[k].t_ws
-    # In the world: 10 deg about the vertical through the anchor, then 0.5 m horizontally.
-    shift = np.eye(4)
-    shift[:3, :3] = so3_exp(np.array([[0.0, 0.0, math.radians(10.0)]]))[0]
-    c = true_k[:3, 3]
-    shift[:3, 3] = c - shift[:3, :3] @ c + np.array([0.3, -0.4, 0.0])
-    wrong = shift @ true_k
+    wrong = _move(true_k, 10.0, (0.3, -0.4, 0.0))
     segs[k] = replace(segs[k], t_ws=wrong)
     pe0, re0 = _pose_error(true_k, wrong)
     assert abs(pe0 - 0.5) < 1e-9 and abs(re0 - 10.0) < 1e-6
@@ -202,3 +219,96 @@ def test_correct_edges_pass_free_space(tmp_path: Path, scene: str) -> None:
         p[:2] for p, r in zip(pairs, rates, strict=True) if r > cfg.free_space.max_violation_rate
     ]
     assert not bad, (bad, np.nanmax(rates))
+
+
+def test_large_yaw_error_is_recovered_by_the_global_search(room30: Path) -> None:
+    """Implementation box: the same with a 2 m, 90 deg yaw error, beyond GICP's pull-in
+    range, so that the 4-DoF global search must recover it."""
+    cfg = load_consistency_config()
+    inp, k = _suspect_around(_truth_input(room30))
+    cuts, segs = prepare_segments(inp, cfg)
+    true_t = np.stack([g.t_ws for g in segs])
+    segs[k] = replace(segs[k], t_ws=_move(true_t[k], 90.0, (2.0, 0.0, 0.0)))
+
+    res = run_consistency(inp, cfg, load_trajectory_config(), prepared=(cuts, segs))
+
+    pe, re = _pose_error(true_t[k], res.t_ws[k])
+    assert pe < 0.02 and re < 0.5, (pe, re)
+    n_odo = cuts.n - 1
+    kept = [
+        h
+        for m, h in enumerate(res.hypotheses)
+        if k in (h.i, h.j) and res.weights[n_odo + m] > 0.5 and not res.fs_rejected[n_odo + m]
+    ]
+    assert kept
+    for h in kept:  # every edge that placed segment k came from the global search, correct
+        assert h.source in ("global", "widened"), h.source
+        assert _pose_error(se3_inverse(true_t[h.i]) @ true_t[h.j], h.z)[0] < 0.05
+    assert np.all(res.status == 0)
+
+
+def _drift_jump(segs: list[Segment], k: int, step_m: float) -> list[Segment]:
+    """Segment k moved by ``step_m`` along x and every later segment by twice that: the
+    initial trajectory jumped once inside segment k and once after it, so both of k's
+    odometry edges disagree with the loop closures that restore its neighbours."""
+    out = list(segs)
+    for j in range(k, len(segs)):
+        m = step_m if j == k else 2.0 * step_m
+        out[j] = replace(segs[j], t_ws=_move(segs[j].t_ws, 0.0, (m, 0.0, 0.0)))
+    return out
+
+
+def test_unreliable_segment_is_re_registered(room30: Path) -> None:
+    """Implementation box: a segment with a moderate error that its odometry edges reject,
+    and no accepted loop edge, is re-registered to its neighbours (Chapter 6, "Bad
+    segments and the output trajectory")."""
+    cfg = load_consistency_config()
+    plain = _truth_input(room30)
+    cuts, segs = prepare_segments(plain, cfg)
+    k = cuts.n // 2
+    true_t = np.stack([g.t_ws for g in segs])
+    segs = _drift_jump(segs, k, 0.2)
+    hyps, logs = generate_hypotheses(cuts, segs, cfg)
+    without_k = [h for h in hyps if k not in (h.i, h.j)]  # k has no loop closure
+    assert len(without_k) < len(hyps)
+
+    res = run_consistency(
+        plain, cfg, load_trajectory_config(), prepared=(cuts, segs), hypotheses=(without_k, logs)
+    )
+
+    limit = math.sqrt(cfg.graph.tls_c2)
+    assert res.residual[k - 1] > limit and res.residual[k] > limit
+    assert res.status[k] == 1  # re-registered
+    assert np.count_nonzero(res.status) == 1
+    pe, re = _pose_error(true_t[k], res.t_ws[k])
+    assert pe < 0.02 and re < 0.5, (pe, re)
+
+
+def test_corrupted_segment_is_excluded_and_reported(room30: Path) -> None:
+    """Implementation box: a corrupted segment (its returns replaced by noise) is detected
+    as unreliable, fails re-registration, and is excluded and reported."""
+    cfg = load_consistency_config()
+    tcfg = load_trajectory_config()
+    plain = _truth_input(room30)
+    cuts, segs = prepare_segments(plain, cfg)
+    k = cuts.n // 2
+    segs = _drift_jump(segs, k, 0.2)
+    x = segs[k].x_s
+    noise = np.random.default_rng(0).uniform(x.min(axis=0), x.max(axis=0), x.shape)
+    segs[k] = replace(segs[k], x_s=noise.astype(np.float32))
+
+    res = run_consistency(plain, cfg, tcfg, prepared=(cuts, segs))
+
+    # Detected as unreliable: nothing ties segment k into the final graph.
+    n_odo = cuts.n - 1
+    limit = math.sqrt(cfg.graph.tls_c2)
+    assert res.residual[k - 1] > limit and res.residual[k] > limit
+    for m, h in enumerate(res.hypotheses):
+        if k in (h.i, h.j):
+            assert res.weights[n_odo + m] < 0.5 or res.fs_rejected[n_odo + m]
+    assert res.status[k] == 2  # excluded
+    assert np.count_nonzero(res.status) == 1
+    out = write_outputs(room30, plain, res, cfg, tcfg, 0.0)
+    assert read_yaml(out / "meta.yaml")["excluded_segments"] == [k]
+    status = read_column(out / "segments.parquet", "status").tolist()
+    assert status[k] == "excluded" and status.count("excluded") == 1

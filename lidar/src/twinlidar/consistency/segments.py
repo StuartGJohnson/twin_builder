@@ -53,7 +53,7 @@ def cut_session(
 
     Greedy: walking forward from the last cut while more than ``max_s`` remains, cut at
     the first suspect time within [min_s, max_s] of it, or at the nominal length if there
-    is none. [I] No cut leaves less than ``min_s`` before the end, so the last segment
+    is none. No cut leaves less than ``min_s`` before the end, so the last segment
     also lies within [min_s, max_s] (a session shorter than ``min_s`` is one segment).
 
     Args:
