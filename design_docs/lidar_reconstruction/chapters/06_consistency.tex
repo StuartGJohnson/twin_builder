@@ -57,7 +57,10 @@ For each candidate pair a relative-pose hypothesis $\mat{Z}_{ij}\approx\Tf{S_i}{
 is computed:
 \begin{enumerate}
   \item \textbf{Local:} GICP from the initial relative pose, on clouds downsampled to
-        0.1\,m.
+        0.1\,m and then randomly subsampled to at most 20\,000 points (seeded). The cap
+        bounds the cost of volumetric clouds; a planarity-based reliability gate was
+        considered and rejected, because vegetation and clutter are legitimately
+        volumetric.
   \item \textbf{Global}, when the local result fails the acceptance test or the
         initial pose is untrusted (either segment adjacent to a suspect cut): the
         gravity-aware 4-DoF search below, then GICP
