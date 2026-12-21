@@ -1,0 +1,68 @@
+# Global consistency defaults (spec Chapter 6, implementation box "global consistency").
+# [A] spec \assume{} items; [S] values stated in the spec text; [I] implementation
+# choices the spec leaves open. Knot spacing and IMU noise come from
+# configs/trajectory.yaml; sigma_r and sigma_perp from configs/init.yaml.
+
+segments:               # sec:segments
+  length_s: 2.0                 # [S] nominal
+  min_s: 1.0                    # [S] allowed range 1-3 s
+  max_s: 3.0                    # [S]
+
+odometry:               # Odometry edges
+  sigma_rot_deg: 0.2            # [S] per 2 s
+  sigma_pos_m: 0.02             # [S] per 2 s
+  reference_s: 2.0              # [S] Sigma scales with Delta T / 2 s
+  suspect_scale: 100.0          # [S] covariance factor at a suspect cut
+
+overlap:                # Overlap candidates
+  voxel_m: 0.5                  # [S] occupied voxels O_j
+  min_ratio: 0.2                # [S] |O_i n O_j| / min(|O_i|, |O_j|)
+  margin_m: 1.0                 # [S] footprints expanded by this
+
+registration:           # sec:hypotheses
+  local_voxel_m: 0.1            # [S] GICP clouds
+  global_voxel_m: 0.2           # [S] FPFH clouds
+  inlier_m: 0.1                 # [S] acceptance: pairs within this
+  min_inlier_fraction: 0.3      # [S]
+  max_rms_m: 0.05               # [S] RMS point-to-plane
+  gicp_max_correspondence_m: 0.5  # [S] GICP correspondence gate
+  gicp_max_iterations: 30       # [S]
+  gicp_neighbours: 10           # [I] covariance estimation
+  info_scale: 0.03              # [A] kappa_info on the residual-scaled GICP Hessian
+
+global_search:          # sec:hypotheses, Gravity-aware 4-DoF search
+  fpfh_normal_radius_m: 0.5     # [S] FPFH normals: neighbours within this radius ...
+  fpfh_normal_max_nn: 30        # [I] ... at most this many (spec wording differs, see report)
+  fpfh_feature_radius_m: 1.0    # [S]
+  fpfh_feature_max_nn: 100      # [I]
+  tau_z_m: 0.1                  # [A]
+  tau_d_m: 0.2                  # [A]
+  min_separation_m: 0.5         # [S] horizontal separation of a sample
+  inlier_m: 0.3                 # [S] TLS scoring
+  confidence: 0.99              # [S]
+  max_draws: 5000               # [S]
+  distinct_yaw_deg: 10.0        # [S]
+  distinct_m: 1.0               # [S]
+  keep: 3                       # [S] best distinct solutions
+  retry_k: 3                    # [S] widened retry: k nearest FPFH neighbours
+  retry_max_draws: 20000        # [S]
+  seed: 0                       # [S]
+
+graph:                  # sec:pose-graph
+  tls_c2: 12.59                 # [S] 95% chi^2, 6 dof
+
+free_space:             # sec:fs-verification
+  surfel_voxel_m: 0.1           # [S]
+  surfel_min_points: 20         # [S]
+  surfel_radius_m: 0.07         # [S]
+  surfel_max_thickness_m: 0.02  # [S] planar fit: sqrt(lambda_0) below this
+  surfel_min_extent_fraction: 0.1  # [S] lambda_1 > (fraction * voxel)^2 (eq:init-planarity)
+  margin_floor_m: 0.05          # [S] m = max(3 sigma_n, 0.05)
+  max_range_m: 8.0              # [S] r_fs: longer rays are not counted
+  max_incidence_deg: 80.0       # [S] only |n.u| > cos(80 deg) counts
+  max_violation_rate: 0.05      # [A]
+  min_reach_rays: 50            # [S] fewer reaching rays: that direction gives no verdict
+  ray_cell_m: 0.1               # [S] rays subsampled to one per 0.1 m cell per segment
+
+output:
+  sample_hz: 20.0               # [S] pose samples for the spline fit

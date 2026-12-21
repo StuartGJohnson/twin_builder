@@ -60,6 +60,15 @@ def yaml_safe() -> Any:  # Any: ruamel.yaml's load/dump are untyped
     return YAML(typ="safe")
 
 
+def small_gicp() -> Any:  # Any: small_gicp's compiled module ships no type stubs
+    """The ``small_gicp`` module (GICP, sec:hypotheses).
+
+    GTSAM is loaded first, as for Open3D: small_gicp's wheel may bring its own TBB.
+    """
+    gtsam()
+    return importlib.import_module("small_gicp")
+
+
 def open3d() -> Any:  # Any: Open3D's compiled module ships no usable type stubs
     """The ``open3d`` module (ray casting, sec:synthetic).
 

@@ -97,6 +97,30 @@ def _init(args: argparse.Namespace) -> int:
     return 0
 
 
+def _consistency(args: argparse.Namespace) -> int:
+    from twinlidar.consistency.config import load_consistency_config
+    from twinlidar.consistency.stage import run_consistency_stage
+    from twinlidar.trajectory import load_trajectory_config
+
+    cfg = load_consistency_config(args.config)
+    tcfg = load_trajectory_config(args.trajectory_config)
+    res = run_consistency_stage(args.session_dir, cfg, tcfg)
+    n_odo = res.cuts.n - 1
+    loops = res.weights[n_odo:]
+    print(f"consistency -> {args.session_dir / 'consistency'}")
+    print(
+        f"  segments {res.cuts.n} (suspect cuts {int(res.cuts.suspect_cut.sum())}), "
+        f"candidate pairs {len(res.pairs)}, hypotheses {len(res.hypotheses)}"
+    )
+    print(
+        f"  loop edges accepted {int(np.count_nonzero(loops > 0.5))}, "
+        f"rejected by free space {int(np.count_nonzero(res.fs_rejected[n_odo:]))}; "
+        f"re-registered {int(np.count_nonzero(res.status == 1))}, "
+        f"excluded {int(np.count_nonzero(res.status == 2))}"
+    )
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Entry point of the ``twinlidar`` command."""
     parser = argparse.ArgumentParser(prog="twinlidar")
@@ -141,6 +165,10 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="for the body-mask grid if ingest wrote none",
     )
+    p_con = sub.add_parser("consistency", help="global consistency (spec Chapter 6)")
+    p_con.add_argument("session_dir", type=Path)
+    p_con.add_argument("--config", type=Path, default=None, help="consistency config override")
+    p_con.add_argument("--trajectory-config", type=Path, default=None)
     args = parser.parse_args(argv)
 
     if not args.skip_env_check:
@@ -155,6 +183,8 @@ def main(argv: list[str] | None = None) -> int:
         return _synthetic(args)
     if args.stage == "init":
         return _init(args)
+    if args.stage == "consistency":
+        return _consistency(args)
     parser.error(f"unknown stage {args.stage}")
     return 2
 
