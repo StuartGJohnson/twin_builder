@@ -210,8 +210,8 @@ def test_gicp_recovers_a_room_pose_and_passes_acceptance(cfg: ConsistencyConfig)
     rc = cfg.registration
     t_ts = se3_from_rt(so3_exp(np.array([[0.02, -0.01, 0.4]]))[0], np.array([0.3, -0.2, 0.05]))
     x_t, x_s = _cloud_pair(("x-", "x+", "y-", "y+", "z-", "z+"), t_ts, 4)
-    tgt = prepare_cloud(x_t, rc.local_voxel_m, rc.gicp_neighbours, 0.5)
-    src = prepare_cloud(x_s, rc.local_voxel_m, rc.gicp_neighbours, 0.5)
+    tgt = prepare_cloud(x_t, rc.local_voxel_m, rc.gicp_neighbours, 0.5, rc.gicp_max_points, 0)
+    src = prepare_cloud(x_s, rc.local_voxel_m, rc.gicp_neighbours, 0.5, rc.gicp_max_points, 0)
     init = t_ts @ _exp([0.02, 0.0, -0.03, 0.08, -0.06, 0.04])
     reg = gicp(tgt, src, init, rc)
     err = se3_log((se3_inverse(t_ts) @ reg.t_ts)[None])[0]
@@ -231,8 +231,8 @@ def test_gicp_hessian_uses_the_gtsam_right_perturbation(cfg: ConsistencyConfig) 
     rc = cfg.registration
     t_ts = se3_from_rt(so3_exp(np.array([[0.1, 0.0, math.pi / 2]]))[0], np.array([0.5, 0.2, 0.0]))
     x_t, x_s = _cloud_pair(("y-", "y+", "z-", "z+"), t_ts, 5)
-    tgt = prepare_cloud(x_t, rc.local_voxel_m, rc.gicp_neighbours, 0.5)
-    src = prepare_cloud(x_s, rc.local_voxel_m, rc.gicp_neighbours, 0.5)
+    tgt = prepare_cloud(x_t, rc.local_voxel_m, rc.gicp_neighbours, 0.5, rc.gicp_max_points, 0)
+    src = prepare_cloud(x_s, rc.local_voxel_m, rc.gicp_neighbours, 0.5, rc.gicp_max_points, 0)
     reg = gicp(tgt, src, t_ts, rc)
     w, v = np.linalg.eigh(0.5 * (reg.hessian + reg.hessian.T))
     weak = v[:, 0]
@@ -360,8 +360,8 @@ def test_acceptance_is_two_way_against_a_noise_target(cfg: ConsistencyConfig) ->
     lo, hi = (-3.0, -2.0, 0.0), (3.0, 2.0, 2.5)
     room = _box_points(lo, hi, ("x-", "x+", "y-", "y+", "z-", "z+"), rng, 6000)
     noise = rng.uniform(lo, hi, (room.shape[0], 3))
-    tgt = prepare_cloud(noise, rc.local_voxel_m, rc.gicp_neighbours, 0.5)
-    src = prepare_cloud(room, rc.local_voxel_m, rc.gicp_neighbours, 0.5)
+    tgt = prepare_cloud(noise, rc.local_voxel_m, rc.gicp_neighbours, 0.5, rc.gicp_max_points, 0)
+    src = prepare_cloud(room, rc.local_voxel_m, rc.gicp_neighbours, 0.5, rc.gicp_max_points, 0)
     n_ov, n_in, rms = evaluate_alignment(tgt, src, np.eye(4), rc)
     assert n_in / n_ov > rc.min_inlier_fraction and rms < rc.max_rms_m  # one way: passes
     reg = gicp(tgt, src, np.eye(4), rc)
@@ -494,3 +494,23 @@ def test_fewer_than_50_reaching_rays_give_no_verdict(cfg: ConsistencyConfig) -> 
             assert below.shape[0] >= 50 and rate > 0.95
         else:
             assert math.isnan(rate)
+
+
+def test_gicp_cloud_is_capped_by_seeded_subsampling(cfg: ConsistencyConfig) -> None:
+    """GICP clouds are subsampled to at most 20 000 points after the 0.1 m downsampling,
+    deterministically for a given seed (sec:hypotheses); smaller clouds are untouched."""
+    rc = cfg.registration
+    assert rc.gicp_max_points == 20000
+    rng = np.random.default_rng(13)
+    vol = rng.uniform((-3.0, -2.0, 0.0), (3.0, 2.0, 2.5), (200000, 3))  # ~60 000 voxels
+    a = prepare_cloud(vol, rc.local_voxel_m, rc.gicp_neighbours, 0.5, rc.gicp_max_points, 0)
+    b = prepare_cloud(vol, rc.local_voxel_m, rc.gicp_neighbours, 0.5, rc.gicp_max_points, 0)
+    c = prepare_cloud(vol, rc.local_voxel_m, rc.gicp_neighbours, 0.5, rc.gicp_max_points, 1)
+    assert a.size == rc.gicp_max_points
+    np.testing.assert_array_equal(a.points, b.points)
+    assert not np.array_equal(a.points, c.points)
+    room = _box_points((-3.0, -2.0, 0.0), (3.0, 2.0, 2.5), ("x-", "y-", "z-"), rng, 3000)
+    full = prepare_cloud(room, rc.local_voxel_m, rc.gicp_neighbours, 0.5, 10**9, 0)
+    capped = prepare_cloud(room, rc.local_voxel_m, rc.gicp_neighbours, 0.5, rc.gicp_max_points, 0)
+    assert full.size < rc.gicp_max_points
+    np.testing.assert_array_equal(capped.points, full.points)

@@ -33,6 +33,7 @@ class OverlapConfig:
 @dataclass(frozen=True)
 class RegistrationConfig:
     local_voxel_m: float
+    gicp_max_points: int
     global_voxel_m: float
     inlier_m: float
     min_inlier_fraction: float

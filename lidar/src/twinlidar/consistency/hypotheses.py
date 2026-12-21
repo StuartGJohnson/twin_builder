@@ -143,8 +143,16 @@ class SegmentClouds:
 
 def segment_clouds(segments: list[Segment], cfg: ConsistencyConfig) -> SegmentClouds:
     rc = cfg.registration
+    seed = cfg.global_search.seed
     g = [
-        prepare_cloud(s.x_s, rc.local_voxel_m, rc.gicp_neighbours, cfg.overlap.voxel_m)
+        prepare_cloud(
+            s.x_s,
+            rc.local_voxel_m,
+            rc.gicp_neighbours,
+            cfg.overlap.voxel_m,
+            rc.gicp_max_points,
+            [seed, s.index],
+        )
         for s in segments
     ]
     r_ws = np.stack([s.t_ws[:3, :3] for s in segments])

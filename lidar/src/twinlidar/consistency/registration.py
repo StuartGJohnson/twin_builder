@@ -63,10 +63,25 @@ def prepare_cloud(
     voxel_m: float,
     neighbours: int,
     overlap_voxel_m: float,
+    max_points: int,
+    seed: int | list[int],
 ) -> GicpCloud:
-    """Downsample to ``voxel_m`` centroids and estimate normals and covariances."""
+    """Downsample to ``voxel_m`` centroids, cap the count, estimate normals and covariances.
+
+    Args:
+        x: points (m), shape (N, 3), in the cloud's own frame.
+        voxel_m: centroid voxel edge (m).
+        neighbours: neighbours for the GICP covariances.
+        overlap_voxel_m: edge of the ``occupied`` voxels (m).
+        max_points: centroids kept, chosen at random without replacement when there are
+            more (sec:hypotheses: the cap bounds the cost of volumetric clouds).
+        seed: seed of the subsampling generator.
+    """
     sg = _libs.small_gicp()
     pts = voxel_centroids(x, voxel_m)
+    if pts.shape[0] > max_points:
+        keep = np.sort(np.random.default_rng(seed).choice(pts.shape[0], max_points, replace=False))
+        pts = pts[keep]
     cloud = sg.PointCloud(pts)
     tree = sg.KdTree(pts, num_threads=1)
     if pts.shape[0] >= 5:

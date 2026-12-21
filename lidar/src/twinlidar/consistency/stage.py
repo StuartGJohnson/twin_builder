@@ -318,7 +318,14 @@ def run_consistency(
             [segs[k].x_s.astype(np.float64) @ t_ws[k, :3, :3].T + t_ws[k, :3, 3] for k in nb]
         )
         rc = cfg.registration
-        target = prepare_cloud(x_w, rc.local_voxel_m, rc.gicp_neighbours, cfg.overlap.voxel_m)
+        target = prepare_cloud(
+            x_w,
+            rc.local_voxel_m,
+            rc.gicp_neighbours,
+            cfg.overlap.voxel_m,
+            rc.gicp_max_points,
+            [cfg.global_search.seed, j],
+        )
         reg = gicp(target, clouds.gicp[j], t_ws[j], rc)
         if reg.accepted:
             t_ws[j] = reg.t_ts

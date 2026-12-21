@@ -21,6 +21,7 @@ overlap:                # Overlap candidates
 
 registration:           # sec:hypotheses
   local_voxel_m: 0.1            # [S] GICP clouds
+  gicp_max_points: 20000        # [S] then randomly subsampled (global_search.seed) to at most this
   global_voxel_m: 0.2           # [S] FPFH clouds
   inlier_m: 0.1                 # [S] acceptance: pairs within this
   min_inlier_fraction: 0.3      # [S]
