@@ -7,7 +7,9 @@ distance field \citep{vizzo2022vdbfusion}: voxel size 0.02\,m, truncation 0.06\,
 For each return, voxels along its ray within the truncation band of the endpoint are
 updated with the signed distance along the ray, weighted by $1/\sigma_{n,i}^2$, and
 voxels between the origin and the band are carved (set to the truncation value with
-a small weight). Returns labelled dynamic or outlier are excluded. Marching cubes on
+a small weight). Only returns labelled \texttt{planar} or \texttt{non\_planar} in
+\texttt{plane\_refinement/points.parquet} are fused
+(\cref{sec:plane-refinement-output}). Marching cubes on
 the zero level set gives the mesh. This is the baseline output and the reference
 against which SDF refinement is judged.
 

@@ -132,7 +132,7 @@ at 0.05\,m corners with trilinear interpolation, trained with the same losses an
 decoder. It needs more memory and gives less smoothing, but has no learned component.
 
 \begin{implbox}[SDF refinement]
-\textbf{Input:} plane-refinement output (spline, returns with labels, planes). \textbf{Output:}
+\textbf{Input:} plane-refinement output (spline, \texttt{points.parquet} with labels, planes). \textbf{Output:}
 neural-point map and decoder, corrected spline, per-point observation counts.\\[2pt]
 \textbf{Stack:} PyTorch; spline and IMU terms ported from \cref{ch:trajectory};
 neighbour search by spatial hash on the GPU; PIN-SLAM code as a reference

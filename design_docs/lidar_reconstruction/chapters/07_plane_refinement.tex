@@ -12,17 +12,46 @@ pose.
 \section{Adaptive voxel map}
 \label{sec:adaptive-voxels}
 All returns are placed with the current spline and inserted into an octree-like map
-with root voxel size $s_0$ and up to three subdivisions (minimum $s_0/8$). A voxel
-is \emph{planar} when its weighted covariance (\cref{eq:weighted-cov}) has eigenvalues
-$\lambda_0\le\lambda_1\le\lambda_2$ satisfying
+with root voxel size $s_0$ and up to three subdivisions (minimum $s_0/8$). The root
+grid is offset from the world origin by 0.28125\,m on every axis, so that voxel faces
+do not coincide with surfaces at round coordinates (the walls of the synthetic
+scenes). A voxel is \emph{planar} when its weighted covariance (\cref{eq:weighted-cov})
+has eigenvalues $\lambda_0\le\lambda_1\le\lambda_2$ satisfying
 \begin{equation}
   n_v\ge 20,\qquad \sqrt{\lambda_0/W_v}<\kappa\,\bar\sigma_v,\qquad \lambda_1/W_v>(s_v/10)^2,
   \label{eq:planarity}
 \end{equation}
 where $W_v=\sum_i w_i$, $\bar\sigma_v$ is the mean of $\sigma_{n,i}$ in the voxel and
-$\kappa=3$. A non-planar voxel is split into eight children and each child tested
+$\kappa=1.5$. A non-planar voxel is split into eight children and each child tested
 again; a non-planar voxel at minimum size is labelled \emph{non-planar} and left to
 SDF refinement. Voxels flagged by free space (\cref{sec:fs-votes}) are excluded.
+
+\paragraph{Choice of $\kappa$.} For a true plane the ratio
+$\sqrt{\lambda_0/W_v}/\bar\sigma_v$ is about $1\pm1/\sqrt{2n_v}$ ($\pm0.16$ at
+$n_v=20$), so $\kappa=1.5$ sits about three standard deviations above 1. A looser
+$\kappa$ accepts voxels that hold two surfaces, such as a floor meeting a wall. Their
+error does not average out, and it tilts the map a little in every outer round.
+Measured on a 30\,s synthetic room started from the initialiser:
+\begin{center}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+$\kappa$ & pooled RMS / noise & max position error & outer rounds & all sizes converged \\
+\midrule
+1.2 & 0.999 & 1.8\,mm & 6 & yes \\
+1.5 & 1.004 & 1.8\,mm & 7 & yes \\
+2 & 1.030 & 2.3\,mm & 14 & no \\
+3 & 1.165 & 4.8\,mm & 23 & no \\
+\bottomrule
+\end{tabular}
+\end{center}
+On a 60\,s room started from the \cref{ch:consistency} trajectory (position / rotation
+RMS error 1.84\,mm / $0.068^\circ$), $\kappa=3$ made the trajectory worse
+(2.78\,mm / $0.117^\circ$) and $\kappa=1.5$ improved it (1.20\,mm / $0.023^\circ$).
+$\kappa$ is a fixed ratio and is not tuned per sensor; the sensor enters through
+$\sigma_r$ and $\sigma_\perp$ (\cref{sec:noise}).
+\assume{$\kappa=1.5$ also works from a poor starting trajectory, which thickens
+voxels. If the degraded-start test below fails, loosen $\kappa$ at the coarse sizes
+only: 3 at $s_0=2$\,m, 2 at 1\,m, 1.5 at 0.5\,m.}
 
 \section{Cost}
 \label{sec:evm-cost}
@@ -47,9 +76,25 @@ The plane-refinement objective is
   +E_\text{IMU}+E_\text{bias}+E_\text{prior},
   \label{eq:plane-refinement-objective}
 \end{equation}
-with the IMU, bias-walk and prior terms of \cref{ch:trajectory}. The robust loss
-acts per voxel (Huber, scale set so that a voxel with all residuals at $2\sigma$ is
-at the knee). Per-return outliers are removed by the association gate below.
+with the IMU and bias-walk terms of \cref{ch:trajectory}. $E_\text{prior}$ holds the
+gauge prior (\cref{eq:gauge-prior}), the knot smoothness prior (\cref{eq:knot-smooth})
+and a prior on bias knot 0, centred on the input trajectory's value with the
+bias-anchor sigmas of \cref{sec:static-start}. The robust loss acts per voxel (Huber,
+scale set so that a voxel with all residuals at $2\sigma$ is at the knee). Each
+voxel's Huber weight is computed at the refit and held fixed during the inner solve
+(iteratively reweighted least squares). Per-return outliers are removed by the
+association gate below.
+
+The fit quality of a map is reported as the \emph{pooled normalised RMS} over its
+planar leaf voxels,
+\begin{equation}
+  \varrho=\sqrt{\frac{\sum_v e_v}{\sum_v (n_v-3)}},
+  \label{eq:pooled-rms}
+\end{equation}
+which is 1 when the residuals match the noise model ($e_v$ is already weighted by
+$1/\sigma_{n,i}^2$; each plane uses three degrees of freedom). The median of the
+per-voxel ratios is not used: at $\kappa=3$ it was 1.008 while $\varrho$ was 1.165,
+because the few voxels holding two surfaces carry most of the excess.
 
 \section{Gradient and Gauss--Newton approximation}
 \label{sec:evm-gradient}
@@ -83,20 +128,35 @@ Hessian for per-scan poses. \texttt{gtsam\_points} is not a dependency (it is C+
 and not packaged for conda); being MIT-licensed, its code may be read and adapted
 with attribution.
 
-\section{Factor grouping}
+\section{Grouping and the linear system}
 \label{sec:grouping}
 With planes frozen, residuals are independent given the state, so they can be grouped
 freely. A return depends on the four knots of its spline interval plus \texttt{E}
-and \texttt{D}. All returns of one voxel within one knot interval form one factor
+and \texttt{D}. All returns of one voxel within one knot interval form one group
 over those six keys. Its linearisation is a quadratic form with 31 columns
 (four knots of 6, \texttt{E} with 6, \texttt{D} with 1), accumulated as
 $\sum_i\mat{J}_i^\top\mat{J}_i$ and $\sum_i\mat{J}_i^\top r_i$; per-return Jacobians
 are never stored. With the extrinsic and clock offset fixed (the default) it has 24
 columns.
 
+No factor objects are made for the point terms. The C++ extension
+(\cref{sec:language-split}) places the returns, builds the voxel map, and sums every
+knot interval's groups over all voxels straight into that interval's block of the
+normal equations, which is equivalent to one factor per (voxel, interval). The
+remaining terms of \cref{eq:plane-refinement-objective} are added to the same sparse
+system. Levenberg--Marquardt is our own loop with GTSAM's default damping schedule,
+and each step is solved with a sparse LU factorisation (SciPy). GTSAM's sparse
+Cholesky is not used here: it reported the system indeterminate under the
+$10^{-6}$\,rad yaw gauge prior when the body was tilted and few returns touched knot
+0. The result matched a \texttt{gtsam.CustomFactor} implementation to about
+$10^{-14}$.
+
 To bound cost, each (voxel, knot interval) group keeps at most $n_\text{max}=20$
-returns, chosen uniformly at random once per refit; all returns are used for plane
-fitting.
+returns; all returns are used for plane fitting. Each return draws one random rank
+once per run (seeded), and a group keeps its 20 lowest-ranked returns, so the selection
+changes only when group membership changes and does not disturb the stopping test.
+Groups are not re-weighted for the dropped returns: $n_\text{max}$ also caps how much
+one voxel can weigh within one interval.
 
 \section{Association and gating}
 After each refit, a return is associated with the planar leaf voxel that contains it.
@@ -110,23 +170,71 @@ Each planar voxel's plane is bounded by its voxel and by its support: the set of
 0.1\,m sub-cells that contain at least one of its returns. A ray $(\vect{o},\vect{u},r)$
 crosses planar voxel $v$ illegally when the intersection
 $s^\ast=\vect{n}_v^\top(\bar{\vect{x}}_v-\vect{o})/\vect{n}_v^\top\vect{u}$ satisfies
-$0<s^\ast<r-m$ (margin as in \cref{eq:fs-violation}) and the point
+$s^\ast>0$ and $(r-s^\ast)\,|\vect{n}_v^\top\vect{u}|>m$ (the return's depth behind the
+plane, with the margin of \cref{eq:fs-violation}), and the point
 $\vect{o}+s^\ast\vect{u}$ lies in an occupied sub-cell of $v$. Rays are traversed with
 a 3D DDA over the voxel map using a subsample of returns (one per 0.1\,m voxel per
-knot interval). For each voxel:
-\begin{equation}
+knot interval, seeded). For each voxel, counting hits from the same subsample so that
+$f_v$ does not depend on range or point density:
+\begin{gather}
   \text{through}_v=\#\{\text{illegal crossings}\},\qquad
-  \text{hit}_v=\#\{\text{returns in }v\},\qquad
+  \text{hit}_v=\#\{\text{subsampled returns in }v\},\\
   f_v=\frac{\text{through}_v}{\text{through}_v+\text{hit}_v}.
-\end{equation}
-A voxel with $f_v>0.1$ and $\text{through}_v\ge 20$ is \emph{flagged}. Its returns are
-split by segment. If one segment contributes most of the flagged voxels' returns
-across the map (more than half of its own voxels flagged), that segment is sent back
-to \cref{ch:consistency} for re-registration. Otherwise the voxel is treated as
-transient (a moving object or a changed scene) and its returns are labelled
-\emph{dynamic} and excluded.
+\end{gather}
+A voxel with $f_v>0.1$ and $\text{through}_v\ge 20$ is \emph{flagged}.
 \assume{A 10\% through-ray fraction separates ghosts and moving objects from thin or
 partly transparent static structure; to be tuned.}
+
+\paragraph{Misplaced segments.} Flagged voxels' returns are split by segment. For
+segment $S$, let $g_S$ be the fraction of the voxels holding its returns that are
+flagged, and $q_S$ its share of all returns in flagged voxels. $S$ is
+\emph{misplaced} when $g_S>0.25$ and $q_S>0.25$. Its returns are labelled
+\texttt{misplaced\_segment}, withheld from the rest of the solve and from every later
+stage, and the segment is listed in \texttt{plane\_refinement/meta.yaml}. Returns of
+other flagged voxels are labelled \texttt{dynamic} and excluded.
+\Cref{ch:consistency} is not re-run automatically in v1: the operator re-runs it with
+the listed segments marked untrusted (so they take the global search of
+\cref{sec:hypotheses}), then re-runs plane refinement.
+\assume{On the synthetic ghost scene the ghost segment had $g_S=0.66$ at $\kappa=3$
+and 0.52 at $\kappa=1.5$ ($q_S$ 0.67 and 0.56), and healthy segments had no flagged
+voxels. The limits of 0.25 leave margin on both sides and let two or three ghosts in
+one session all be caught; other values are untested.}
+\open{Feed misplaced segments back to \cref{ch:consistency} automatically.}
+
+\section{Motion check for non-planar returns}
+\label{sec:motion-check}
+Free-space votes test only planar voxels. A moving object's faces that slide within
+their own plane are caught there, but faces moving head-on sweep a volume, which ends
+up non-planar and is never tested. On the synthetic moving box at $\kappa=1.5$, 44\%
+of its returns were labelled dynamic and 53\% non-planar. The trajectory is not
+harmed, since non-planar returns are not in the solve, but meshing would build the
+swept volume.
+
+The check runs once, after the final outer round, on non-planar returns only. It only
+changes labels from \texttt{non\_planar} to \texttt{dynamic}; trajectory, calibration
+and planes are unchanged. It uses the idea that a moving object fills a cell briefly,
+with rays passing through that space before or after, while vegetation and railings
+mix hits and pass-throughs on every visit.
+\begin{itemize}
+  \item \textbf{Cells:} the 0.1\,m grid (with the root grid's offset); only cells
+        holding at least one non-planar return are examined.
+  \item \textbf{Time bins:} $\tau=0.5$\,s.
+  \item \textbf{Rays:} the subsample of \cref{sec:fs-votes}. For cell $c$ and bin $b$,
+        $h_{c,b}$ counts subsampled returns ending in $c$ (any label), and $p_{c,b}$
+        counts subsampled rays that traverse $c$, end at least 0.2\,m beyond it along
+        the ray, and pass within $\rho=0.02$\,m of a non-planar return of $c$ from any
+        bin. The last condition counts a ray only if it passes through space where
+        something was seen, so a ray through the empty part of a cell that holds a
+        thin bar does not count.
+  \item \textbf{Bin classes}, for bins with $h+p\ge5$: \emph{occupied} when
+        $h\ge4p$; \emph{empty} when $h=0$ and $p\ge8$; \emph{mixed} otherwise.
+  \item \textbf{Rule:} a cell is \emph{moving} when it has at least one occupied
+        bin, at least one empty bin, and fewer than a quarter of its classified bins
+        are mixed. All its non-planar returns are relabelled \texttt{dynamic}.
+\end{itemize}
+\assume{$\tau$, $\rho$ and the bin thresholds are starting values, to be tuned on the
+synthetic moving box, the cluttered room (railing, glass) and the outdoor tree
+proxies. Foliage moving in wind is not modelled and may be labelled dynamic.}
 
 \section{Solver schedule}
 \label{sec:plane-refinement-schedule}
@@ -136,32 +244,76 @@ partly transparent static structure; to be tuned.}
         rebuild the adaptive map, refit planes, update weights, evaluate free-space
         votes (every second round), and re-associate.
   \item \emph{Inner solve}: three Levenberg--Marquardt iterations on
-        \cref{eq:plane-refinement-objective} with planes frozen.
+        \cref{eq:plane-refinement-objective} with planes and Huber weights frozen.
   \item Stop the outer rounds when the largest knot update is below 1\,mm and
         $0.01^\circ$ or after 10 rounds.
   \item Free the extrinsic and clock offset only at the finest size, and only when
-        the recording's rotation excitation (the smallest eigenvalue of
-        $\sum\vect{\omega}\vect{\omega}^\top$ over the session) exceeds a threshold.
+        the recording's rotation excitation, the smallest eigenvalue of
+        $\int\vect{\omega}\vect{\omega}^\top\,dt$ over the session, exceeds
+        0.3\,rad$^2$/s. (On synthetic recordings with 0.4 to 1.0\,rad$^2$/s, a 4\,ms
+        clock offset was recovered to within 0.1\,ms.) While they are free, returns
+        within 25\,ms of either end of the trajectory are left out, so that a change of
+        $\delta_{\Lf\B}$ cannot move a return outside the spline's support.
+  \item After the last round at the finest size, run the motion check
+        (\cref{sec:motion-check}).
 \end{enumerate}
 
 \section{Output}
+\label{sec:plane-refinement-output}
 \begin{itemize}
-  \item Refined spline, bias knots, $\delta_{\Lf\B}$, $\Tf{\B}{\Lf}$.
-  \item The final adaptive plane map (centres, normals, extents, residual RMS).
-  \item Per-return labels: planar inlier, non-planar, outlier, dynamic.
-  \item All returns placed in $\W$ with the refined spline (input to meshing and SDF refinement).
+  \item \texttt{trajectory.npz}: refined spline, bias knots, $\delta_{\Lf\B}$,
+        $\Tf{\B}{\Lf}$.
+  \item \texttt{planes.parquet}: the final adaptive plane map (centres, normals,
+        extents, residual RMS).
+  \item \texttt{points.parquet}: one row per ingested return, in ingest order, with
+        its label, its plane (or none) and its world position placed with the refined
+        spline (input to meshing and SDF refinement).
+  \item \texttt{meta.yaml}: misplaced segments, excitation, whether \texttt{E} and
+        \texttt{D} were freed, $\varrho$ per size, rounds per size.
 \end{itemize}
+Labels:
+\begin{center}
+\begin{tabularx}{\textwidth}{@{}lX@{}}
+\toprule
+Label & Meaning \\
+\midrule
+\texttt{unused} & never entered the voxel map: body-masked (\cref{sec:body-mask,sec:body-pass2}), or left out near the trajectory ends \\
+\texttt{planar} & associated with a planar leaf voxel and inside the gate \\
+\texttt{non\_planar} & in a non-planar voxel at minimum size \\
+\texttt{outlier} & failed the association gate or the incidence limit \\
+\texttt{dynamic} & in a flagged voxel (\cref{sec:fs-votes}) or a moving cell (\cref{sec:motion-check}) \\
+\texttt{misplaced\_segment} & belongs to a misplaced segment \\
+\bottomrule
+\end{tabularx}
+\end{center}
+Later stages use \texttt{planar} and \texttt{non\_planar} returns only.
 
 \begin{implbox}[plane refinement]
-\textbf{Factors:} \texttt{SplinePointPlaneFactor} (four knots, optional \texttt{E},
-\texttt{D}; holds a frozen plane and a list of returns), plus the trajectory factors
-of \cref{ch:trajectory}.\\[2pt]
-\textbf{Parameters:} $s_0$ schedule $\{2,1,0.5\}$\,m; 3 subdivisions; planarity
-(\cref{eq:planarity}, $\kappa=3$); $n_\text{max}=20$; gate $3\sigma$; free-space
-thresholds 0.1 and 20; stopping 1\,mm, $0.01^\circ$, 10 rounds.\\[2pt]
-\textbf{Tests:} \cref{eq:evm-gradient} matches finite differences of \cref{eq:evm};
-on the synthetic room, starting from the initialiser, plane RMS converges to the
-simulated noise ($\pm10\%$) and trajectory error to below 1\,cm; with a ghost segment
-injected after consistency, the segment is flagged by free space; synthetic moving
-box is labelled dynamic.
+\textbf{Solver:} point-to-plane normal equations from the C++ extension
+(\cref{sec:grouping}), trajectory and prior terms of \cref{ch:trajectory}, own
+Levenberg--Marquardt loop with sparse LU.\\[2pt]
+\textbf{Parameters:} $s_0$ schedule $\{2,1,0.5\}$\,m; 3 subdivisions; grid offset
+0.28125\,m; planarity (\cref{eq:planarity}, $\kappa=1.5$); $n_\text{max}=20$; gate
+$3\sigma$; free-space thresholds 0.1 and 20; misplaced-segment limits 0.25 and 0.25;
+motion check $\tau=0.5$\,s, $\rho=0.02$\,m, bins $h+p\ge5$, occupied $h\ge4p$, empty
+$p\ge8$, mixed below a quarter; stopping 1\,mm, $0.01^\circ$, 10 rounds; excitation
+0.3\,rad$^2$/s; end margin 25\,ms.\\[2pt]
+\textbf{Tests:}
+\begin{itemize}
+  \item \cref{eq:evm-gradient} matches finite differences of \cref{eq:evm};
+  \item synthetic room from the initialiser: $\varrho$ (\cref{eq:pooled-rms}) of the
+        final map within $[0.9,1.1]$, trajectory error below 1\,cm, and position and
+        rotation RMS errors no larger than those of the input trajectory;
+  \item the same from a degraded start: the \cref{ch:consistency} trajectory plus a
+        smooth seeded error of 2\,cm and $0.2^\circ$ RMS;
+  \item a ghost segment injected after consistency is labelled misplaced and listed in
+        \texttt{meta.yaml}, and no healthy segment is, also with the moving box in the
+        same scene;
+  \item moving box: at least 90\% of its returns are labelled \texttt{dynamic} and
+        fewer than 5\% \texttt{planar};
+  \item cluttered room and outdoor tree proxies without moving objects: fewer than
+        1\% of non-planar returns relabelled by the motion check;
+  \item with excitation above the threshold, a 4\,ms clock offset is recovered to
+        within 0.1\,ms.
+\end{itemize}
 \end{implbox}

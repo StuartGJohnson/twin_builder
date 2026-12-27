@@ -253,6 +253,10 @@ is the ``sensor model'' that keeps scattering effects out of the surface model.
 Initial values: $\sigma_r=1$\,cm, $\sigma_\perp=1.5$\,mrad.
 \assume{$\sigma_r=1$\,cm (from the 2\,cm accuracy figure) and $\sigma_\perp=1.5$\,mrad
 (beam divergence) as starting values; both are re-estimated from residuals.}
+They are set per sensor from a static recording of plain walls
+(\cref{sec:reference-bags}): the planarity threshold $\kappa$ of \cref{eq:planarity}
+is a fixed ratio to $\sigma_{n,i}$, so these two values carry everything that
+differs between units.
 Returns with $\gamma_i>80^\circ$ or with range below a self-occlusion radius
 (default 0.3\,m) are discarded at ingest.
 
