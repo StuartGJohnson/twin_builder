@@ -106,3 +106,51 @@ already within 3.5 mm and 0.06° of truth, so there is little to correct: the
 error ends within 2.6 mm. The 12 rejected registrations had slid along the
 room's near-symmetric axis while still passing the registration acceptance
 test. The robust pose graph discarded them.
+
+### Plane refinement
+
+The last millimetres come from the surfaces themselves (spec Chapter 7, "Plane
+refinement", in [`main.pdf`](design_docs/lidar_reconstruction/main.pdf)). A wall
+seen many times should be as thin as the sensor's noise. This stage moves the
+trajectory until it is:
+
+1. It places every return with the current trajectory and divides space into
+   voxels, splitting each one until its returns lie on a single plane.
+2. It adjusts the trajectory to bring the returns onto those planes, together
+   with the IMU. At the finest voxel size it also adjusts the lidar's mounting
+   pose and clock offset.
+3. It repeats this with 2 m, 1 m and 0.5 m voxels.
+4. Every second round it looks for surfaces that other rays saw through. Those
+   returns are labelled dynamic, or, if they come mostly from one trajectory
+   segment, that segment is reported for re-registration.
+
+```
+twinlidar plane-refinement <session_dir> [--plots <png_dir>]
+```
+
+![Plane model, 60 s room](lidar/docs/images/plane_refinement/room_60s_planes.png)
+
+*Plane model of the 60 s synthetic room.* Each patch is a 10 cm piece of a planar
+voxel, coloured by its thickness over what sensor noise alone would give. Open
+wall and floor are at 1.0. The dark bands along the edges are voxels that hold two
+surfaces but still pass the spec's planarity test (`kappa` = 3).
+
+![Trajectory error, 60 s room](lidar/docs/images/plane_refinement/room_60s_trajectory.png)
+
+*Trajectory error before and after.* Those two-surface voxels tilt the map slowly
+from round to round: the position error grows from 1.8 to 2.8 mm RMS, within the
+1 cm target but worse than the start.
+
+![Plane model with kappa 1.5](lidar/docs/images/plane_refinement/room_60s_kappa1.5_planes.png)
+
+![Trajectory error with kappa 1.5](lidar/docs/images/plane_refinement/room_60s_kappa1.5_trajectory.png)
+
+*The same with `kappa` = 1.5.* The edge voxels are split further, and the error
+falls to 1.2 mm and 0.023° RMS.
+
+![Labels with a moving box](lidar/docs/images/plane_refinement/moving_box_30s_labels.png)
+
+*Labels in a 30 s room where a box slides past the back wall.* The box's front
+face is labelled dynamic (right). The volume it sweeps ends in non-planar voxels
+(middle), which do not vote. Some edges of the fixed furniture are also labelled
+dynamic.

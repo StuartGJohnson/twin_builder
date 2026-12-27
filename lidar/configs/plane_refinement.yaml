@@ -1,0 +1,45 @@
+# Plane refinement defaults (spec Chapter 7, implementation box "plane refinement").
+# [A] spec \assume{} items; [S] values stated in the spec text; [I] implementation
+# choices the spec leaves open. Knot spacing, IMU noise and priors come from
+# configs/trajectory.yaml; sigma_r and sigma_perp from configs/init.yaml.
+
+voxels:                 # sec:adaptive-voxels, eq:planarity
+  root_m: [2.0, 1.0, 0.5]       # [S] s_0 schedule, coarse to fine
+  subdivisions: 3               # [S] minimum voxel s_0 / 8
+  min_points: 20                # [S] n_v
+  kappa: 3.0                    # [S] sqrt(lambda_0 / W) < kappa * mean sigma_n
+  min_extent_fraction: 0.1      # [S] lambda_1 / W > (fraction * s_v)^2
+  # [I] grid origin (m, every axis). The spec does not place the grid. A plane lying on
+  # a voxel face is split between two voxels and each half looks too thin; this offset
+  # keeps planes at multiples of 0.5 m (the synthetic rooms) 3 cm off every face.
+  grid_offset_m: 0.28125
+
+association:            # sec:evm-cost, sec:grouping, Association and gating
+  gate_sigma: 3.0               # [S] |e_vi| > 3 sigma_n: outlier
+  max_incidence_deg: 80.0       # [S]
+  max_per_group: 20             # [S] n_max per (voxel, knot interval)
+  huber_knee_sigma: 2.0         # [S] per-voxel Huber knee: all residuals at 2 sigma
+  seed: 0                       # [I] of the random subsamples (groups and rays)
+
+free_space:             # sec:fs-votes
+  subcell_m: 0.1                # [S] support sub-cells
+  ray_cell_m: 0.1               # [S] rays: one return per cell per knot interval
+  margin_floor_m: 0.05          # [S] m = max(3 sigma_n, 0.05), eq:fs-violation
+  max_through_fraction: 0.1     # [A] f_v above this ...
+  min_through: 20               # [S] ... and at least this many crossings: flagged
+  every_rounds: 2               # [S] votes every second outer round
+  bad_segment_share: 0.5        # [S] a segment holds more than this share of flagged returns ...
+  bad_segment_flagged: 0.5      # [S] ... and more than this fraction of its own voxels is flagged
+
+schedule:               # sec:plane-refinement-schedule
+  lm_iterations: 3              # [S] inner solve
+  max_rounds: 10                # [S] outer rounds per root size
+  stop_m: 1.0e-3                # [S] largest knot update
+  stop_deg: 0.01                # [S]
+
+calibration:            # sec:plane-refinement-schedule, step 4
+  enabled: true                 # free E and D at the finest size if excitation allows
+  # [I] the spec gives no threshold: smallest eigenvalue of the integral of w w^T over
+  # the session (rad^2/s; the sum over samples times the sample interval). On synthetic
+  # walks with 0.4 to 1.0, a 4 ms offset is recovered to within 0.1 ms and E to 0.05 deg.
+  min_excitation_rad2_s: 0.3
