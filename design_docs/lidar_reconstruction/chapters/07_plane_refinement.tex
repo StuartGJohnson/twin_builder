@@ -201,7 +201,10 @@ runs before any solve, so ordinary start error looks like ghosts: from a degrade
 start (2\,cm), two healthy segments holding 13\% of the returns were lost for good,
 and shape rotation error stayed at $0.044^\circ$ instead of about $0.014^\circ$.
 
-The verdict of the last vote at the finest size is final. Segments misplaced there
+When a vote finds a segment misplaced, the vote is repeated without that segment to
+decide which returns are dynamic; otherwise the misplaced segment's planes and rays
+would get true surfaces labelled dynamic. Segments are judged only on the first of
+the two passes. The verdict of the last vote at the finest size is final. Segments misplaced there
 have their returns labelled \texttt{misplaced\_segment}, are withheld from every
 later stage, and are listed in \texttt{plane\_refinement/meta.yaml}. Returns of
 other flagged voxels are labelled \texttt{dynamic} and excluded.
@@ -209,11 +212,15 @@ other flagged voxels are labelled \texttt{dynamic} and excluded.
 the listed segments marked untrusted (so they take the global search of
 \cref{sec:hypotheses}), then re-runs plane refinement.
 \assume{On the synthetic ghost scenes the ghost had $q_S$ 0.87--0.89 and $g_S$
-0.36--0.41. Healthy segments are not free of flags when a moving object is present:
+0.36--0.41 at the first vote. Alone it then rose to $q_S=0.96$; with the moving box
+it fell to 0.47 at the second vote and settled at 0.66, the closest it came to the
+limit. Healthy segments reached $q_S=0.25$ at the last vote (0.62 at the first vote
+from a degraded start, where re-judging lets them rejoin). Healthy segments are not free of flags when a moving object is present:
 with the box, a healthy segment that owns few voxels reached $g_S=1.0$ and
 $q_S=0.248$, so $g_S$ alone cannot separate them and $q_S$ carries the decision.
 $q_S>0.4$ leaves margin on both sides but catches two simultaneous ghosts only if
-each holds more than 40\% of the flagged returns; to be tuned on real data.}
+each holds more than 40\% of the flagged returns (two ghosts in one session are
+untested); to be tuned on real data.}
 \open{Feed misplaced segments back to \cref{ch:consistency} automatically.}
 
 \section{Moving objects: known limitation}
