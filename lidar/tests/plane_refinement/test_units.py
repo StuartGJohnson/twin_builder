@@ -323,8 +323,8 @@ def test_votes_count_hits_from_the_ray_subsample() -> None:
 
 
 def test_judge_segments_needs_both_conditions() -> None:
-    """Misplaced: q_S > 0.25 of the flagged returns, and g_S > 0.25 of the leaves that hold
-    any of the segment's returns flagged."""
+    """Misplaced: q_S > 0.25 of the flagged returns, and g_S > 0.25 of the leaves in which
+    the segment holds most of the returns flagged."""
     leaf = np.repeat(np.arange(10), 10).astype(np.int64)
     seg = np.repeat([0] * 4 + [1] * 6, 10).astype(np.int64)
 
@@ -335,7 +335,7 @@ def test_judge_segments_needs_both_conditions() -> None:
 
     v = judge_segments(leaf, seg, flags(0, 1), 2, CFG.free_space)
     assert v.misplaced.tolist() == [True, False]
-    assert v.held.tolist() == [4, 6] and v.held_flagged.tolist() == [2, 0]
+    assert v.owned.tolist() == [4, 6] and v.owned_flagged.tolist() == [2, 0]
     # One of four leaves is not above 0.25.
     assert not judge_segments(leaf, seg, flags(0), 2, CFG.free_space).misplaced.any()
     # Two segments can fall together ...
@@ -344,9 +344,11 @@ def test_judge_segments_needs_both_conditions() -> None:
     # ... and one with a small share of the flagged returns does not.
     share = judge_segments(leaf, seg, flags(0, 1, 4, 5, 6, 7, 8, 9), 2, CFG.free_space)
     assert share.misplaced.tolist() == [False, True]
-    # A leaf counts for every segment with a return in it.
-    seg[0] = 1
-    assert judge_segments(leaf, seg, flags(0), 2, CFG.free_space).held.tolist() == [4, 7]
+    # A leaf counts for the segment with more than half of its returns, and for none if tied.
+    seg[:4] = 1
+    assert judge_segments(leaf, seg, flags(0), 2, CFG.free_space).owned.tolist() == [4, 6]
+    seg[:5] = 1
+    assert judge_segments(leaf, seg, flags(0), 2, CFG.free_space).owned.tolist() == [3, 6]
 
 
 # --- Inner solve ------------------------------------------------------------------------

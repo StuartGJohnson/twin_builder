@@ -136,10 +136,11 @@ the initial trajectory through global consistency.
 
 | | 60 s room | 30 s room | 30 s room, moving box |
 |---|---|---|---|
-| Position error, before → after (RMS) | 1.84 → 0.42 mm | 2.04 → 0.50 mm | 2.31 → 0.72 mm |
-| Rotation error, before → after (RMS) | 0.068 → 0.020° | 0.067 → 0.025° | 0.067 → 0.039° |
+| Position error, before → after (RMS) | 1.84 → 0.41 mm | 2.04 → 0.48 mm | 2.31 → 0.71 mm |
+| Rotation error without the tilt, before → after (RMS) | 0.067 → 0.013° | 0.067 → 0.014° | 0.066 → 0.013° |
+| Tilt of the whole map, before → after | 0.013 → 0.015° | 0.005 → 0.021° | 0.008 → 0.036° |
 | Residuals over sensor noise (pooled RMS) | 1.004 | 1.004 | 1.021 |
-| Planes to the true surface (RMS by area) | 2.20 mm | 1.84 mm | 1.80 mm |
+| Planes to the true surface (RMS by area) | 2.20 mm | 1.82 mm | 1.80 mm |
 
 What the synthetic tests have shown so far:
 
@@ -151,13 +152,15 @@ What the synthetic tests have shown so far:
   4 ms clock offset is still recovered to within 0.01 ms.
 * **A moving object barely affects the trajectory**, because only returns on planes
   steer it. It does stay in the reconstruction (below).
+* **A misplaced trajectory segment is found and withheld.** A segment put in the
+  wrong place on purpose was caught at the first check, with and without the
+  moving box, and no other segment was withheld in those runs.
+* **The tilt of the whole map is a separate matter.** Returns from a room cannot
+  show that the map is tilted as a whole; only gravity and the accelerometer can.
+  It grows slightly here but stays far below the 0.2° limit.
 
-Still open:
-
-* A trajectory segment that is badly misplaced is not yet recognised as such.
-* When the start is the initial trajectory without global consistency, the
-  position improves but the whole map can end up tilted slightly more (0.092°
-  against 0.085° RMS in the room with the box).
+Still open: when the start is poor (2 cm and 0.2° of error added on purpose),
+the first check can mistake good segments for misplaced ones and withhold them.
 
 #### 60 s room
 

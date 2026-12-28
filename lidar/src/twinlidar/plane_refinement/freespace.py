@@ -152,20 +152,20 @@ class SegmentVerdict:
 
     Attributes:
         share: q_S, the segment's share of all returns in flagged leaves, shape (J,).
-        held: leaves that hold any of the segment's returns, shape (J,).
-        held_flagged: how many of those are flagged, shape (J,).
+        owned: leaves in which the segment holds more than half of the returns, shape (J,).
+        owned_flagged: how many of those are flagged, shape (J,).
         misplaced: q_S and g_S above their limits, shape (J,).
     """
 
     share: Float64[np.ndarray, " J"]
-    held: Int64[np.ndarray, " J"]
-    held_flagged: Int64[np.ndarray, " J"]
+    owned: Int64[np.ndarray, " J"]
+    owned_flagged: Int64[np.ndarray, " J"]
     misplaced: Bool[np.ndarray, " J"]
 
     @property
     def flagged_fraction(self) -> Float64[np.ndarray, " J"]:
-        """g_S, the flagged fraction of the leaves holding the segment's returns."""
-        return self.held_flagged / np.maximum(self.held, 1)
+        """g_S, the flagged fraction of the owned leaves; 0 without any."""
+        return self.owned_flagged / np.maximum(self.owned, 1)
 
 
 def judge_segments(
@@ -190,7 +190,8 @@ def judge_segments(
     count = count.reshape(v, n_segments)
     in_flagged = count[flagged].sum(axis=0)
     share = in_flagged / max(int(in_flagged.sum()), 1)
-    held = np.count_nonzero(count, axis=0).astype(np.int64)
-    held_flagged = np.count_nonzero(count[flagged], axis=0).astype(np.int64)
-    misplaced = (share > cfg.misplaced_share) & (held_flagged > cfg.misplaced_flagged * held)
-    return SegmentVerdict(share, held, held_flagged, misplaced)
+    owner = 2 * count > count.sum(axis=1, keepdims=True)
+    owned = np.count_nonzero(owner, axis=0).astype(np.int64)
+    owned_flagged = np.count_nonzero(owner[flagged], axis=0).astype(np.int64)
+    misplaced = (share > cfg.misplaced_share) & (owned_flagged > cfg.misplaced_flagged * owned)
+    return SegmentVerdict(share, owned, owned_flagged, misplaced)

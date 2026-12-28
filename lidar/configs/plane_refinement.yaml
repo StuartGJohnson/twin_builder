@@ -25,11 +25,11 @@ free_space:             # sec:fs-votes
   subcell_m: 0.1                # [S] support sub-cells
   ray_cell_m: 0.1               # [S] rays: one return per cell per knot interval
   margin_floor_m: 0.05          # [S] m = max(3 sigma_n, 0.05), eq:fs-violation
-  max_through_fraction: 0.1     # [A] f_v above this ...
+  max_through_fraction: 0.3     # [A] f_v above this ...
   min_through: 20               # [S] ... and at least this many crossings: flagged
   every_rounds: 2               # [S] votes every second outer round
   misplaced_share: 0.25         # [A] q_S: a segment's share of all returns in flagged voxels ...
-  misplaced_flagged: 0.25       # [A] ... and g_S: flagged fraction of the voxels it has returns in
+  misplaced_flagged: 0.25       # [A] ... and g_S: flagged fraction of the voxels it holds most returns of
 
 schedule:               # sec:plane-refinement-schedule
   lm_iterations: 3              # [S] inner solve

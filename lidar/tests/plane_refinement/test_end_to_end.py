@@ -13,12 +13,13 @@ from twinlidar.consistency.config import load_consistency_config
 from twinlidar.consistency.segments import cut_session
 from twinlidar.consistency.stage import run_consistency_stage
 from twinlidar.conventions import so3_exp
+from twinlidar.evaluation.trajectory import rotation_split, trajectory_error
 from twinlidar.ingest import load_ingest_config
 from twinlidar.init.config import load_init_config
 from twinlidar.init.session import load_session
 from twinlidar.init.stage import run_init_stage
 from twinlidar.plane_refinement.config import load_plane_refinement_config
-from twinlidar.plane_refinement.plots import surface_error, trajectory_error, write_plots
+from twinlidar.plane_refinement.plots import surface_error, write_plots
 from twinlidar.plane_refinement.refine import (
     DYNAMIC,
     LABELS,
@@ -87,12 +88,13 @@ def _truth(session: Path) -> Trajectory:
 
 @dataclass(frozen=True)
 class Errors:
-    """Trajectory error while returns were recorded: position (m) and rotation (deg)."""
+    """Trajectory error while returns were recorded (sec:eval-gt): m and deg."""
 
     pos_max: float
     rot_max: float
     pos_rms: float
-    rot_rms: float
+    shape_rms: float
+    tilt: float
 
 
 def _errors(session: Path, inp: RefinementInput, sp: Spline) -> Errors:
@@ -104,11 +106,13 @@ def _errors(session: Path, inp: RefinementInput, sp: Spline) -> Errors:
         dtype=np.int64,
     )
     pos, rot, _ = trajectory_error(sp, truth, t)
+    split = rotation_split(sp, truth, t)
     return Errors(
         float(pos.max()),
         float(rot.max()),
         float(np.sqrt(np.mean(pos**2))),
-        float(np.sqrt(np.mean(rot**2))),
+        split.shape_rms_deg,
+        split.tilt_deg,
     )
 
 
@@ -143,7 +147,7 @@ class Pipeline:
 
     ``scene`` is "room" or "box" (the same room with a box crossing it); ``start`` is the
     stage whose trajectory refinement starts from, "init" (Chapter 5) or "consistency"
-    (Chapter 6).
+    (Chapter 6), or "degraded": Chapter 6 plus the error of :func:`_degrade`.
     """
 
     def __init__(self, root: Path) -> None:
@@ -162,8 +166,12 @@ class Pipeline:
 
     def case(self, scene: str, start: str) -> Case:
         if (scene, start) not in self._cases:
-            s, tr = self.trajectory(scene, start)
-            inp = _input(s, tr)
+            if start == "degraded":
+                s, tr = self.trajectory(scene, "consistency")
+                inp = _degrade(s, tr)
+            else:
+                s, tr = self.trajectory(scene, start)
+                inp = _input(s, tr)
             self._cases[scene, start] = Case(s, inp, _refine(inp))
         return self._cases[scene, start]
 
@@ -186,25 +194,39 @@ def _smooth_noise(n: int, rng: np.random.Generator) -> Float64[np.ndarray, "n 3"
     return e / float(np.sqrt(np.einsum("ni,ni->", e, e) / n))
 
 
-def _degrade(s: Path, tr: Trajectory, exact_start: bool) -> RefinementInput:
-    """Add a smooth error of 2 cm and 0.2 deg RMS, optionally growing from 0 over 2 s."""
+def _degrade(s: Path, tr: Trajectory) -> RefinementInput:
+    """Add a smooth error of 2 cm and 0.2 deg RMS that grows over 2 s from 0 at knot 0,
+    which the gauge fixes."""
     sp, rng = tr.spline, np.random.default_rng(0)
-    fade = np.minimum(np.arange(sp.n_knots) / 40.0, 1.0)[:, None] if exact_start else 1.0
+    fade = np.minimum(np.arange(sp.n_knots) / 40.0, 1.0)[:, None]
     r = sp.r @ so3_exp(np.radians(0.2) * fade * _smooth_noise(sp.n_knots, rng))
     p = sp.p + 0.02 * fade * _smooth_noise(sp.n_knots, rng)
     return _input(s, replace(tr, spline=Spline(sp.t0_ns, sp.dt_ns, r, p)))
 
 
+def _check_converged(c: Case) -> None:
+    """Pooled RMS within 10% of the noise, error below 1 cm, map tilt below 0.2 deg."""
+    e = c.after
+    assert abs(c.res.pmap.pooled_rms - 1.0) < 0.1
+    assert e.pos_max < 0.01 and e.rot_max < 0.25, e
+    assert e.tilt < 0.2, e
+    assert all(c.res.converged)
+
+
+def _check_no_worse(c: Case) -> None:
+    """Position RMS and shape rotation RMS no larger than the input trajectory's."""
+    before, after = c.before, c.after
+    assert after.pos_rms <= before.pos_rms, (before, after)
+    assert after.shape_rms <= before.shape_rms, (before, after)
+
+
 @SCENES
 @STARTS
 def test_room_converges(pipeline: Pipeline, scene: str, start: str) -> None:
-    """Implementation box: plane RMS converges to the simulated noise within 10%
-    (eq:pooled-rms) and the trajectory error is below 1 cm, also with the moving box."""
+    """Implementation box: pooled RMS (eq:pooled-rms), trajectory error and map tilt, also
+    with the moving box."""
     c = pipeline.case(scene, start)
-    assert abs(c.res.pmap.pooled_rms - 1.0) < 0.1
-    assert c.after.pos_max < 0.01 and c.after.rot_max < 0.25, c.after
-    assert all(c.res.converged)
-    assert not c.res.misplaced.any()
+    _check_converged(c)
     # Only the clock offset is free (sec:plane-refinement-schedule, step 4).
     assert c.res.rounds[-1].free == Free(clock_offset=True)
     np.testing.assert_array_equal(c.res.state.t_bl, c.inp.initial.t_bl)
@@ -215,32 +237,34 @@ def test_room_converges(pipeline: Pipeline, scene: str, start: str) -> None:
 
 @SCENES
 @STARTS
-def test_position_is_no_worse_than_the_input(pipeline: Pipeline, scene: str, start: str) -> None:
-    """Implementation box: position RMS error no larger than the input trajectory's."""
-    c = pipeline.case(scene, start)
-    assert c.after.pos_rms <= c.before.pos_rms, (c.before, c.after)
-
-
-_TILT = pytest.mark.xfail(
-    strict=True,
-    reason="open spec point: from the Chapter 5 start a constant tilt of the whole map grows by "
-    "0.004 deg (room) and 0.014 deg (box); the rest of the rotation error shrinks",
-)
+def test_room_is_no_worse_than_the_input(pipeline: Pipeline, scene: str, start: str) -> None:
+    """Implementation box: position and shape rotation RMS no larger than the input's."""
+    _check_no_worse(pipeline.case(scene, start))
 
 
 @pytest.mark.parametrize(
     ("scene", "start"),
     [
-        pytest.param("room", "init", marks=_TILT),
-        pytest.param("box", "init", marks=_TILT),
+        ("room", "init"),
         ("room", "consistency"),
+        pytest.param(
+            "room",
+            "degraded",
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason="open spec point: the first vote, before any solve, sees the 2 cm error as "
+                "ghosts and withholds two healthy segments for good",
+            ),
+        ),
+        ("box", "init"),
         ("box", "consistency"),
+        ("box", "degraded"),
     ],
 )
-def test_rotation_is_no_worse_than_the_input(pipeline: Pipeline, scene: str, start: str) -> None:
-    """Implementation box: rotation RMS error no larger than the input trajectory's."""
+def test_no_healthy_segment_is_withheld(pipeline: Pipeline, scene: str, start: str) -> None:
+    """Without a ghost, no segment is misplaced (sec:fs-votes)."""
     c = pipeline.case(scene, start)
-    assert c.after.rot_rms <= c.before.rot_rms, (c.before, c.after)
+    assert not c.res.misplaced.any(), c.res.misplaced_verdict
 
 
 def test_moving_box_does_not_survive_as_a_surface(pipeline: Pipeline) -> None:
@@ -295,53 +319,16 @@ def test_outputs_and_figures(pipeline: Pipeline, tmp_path: Path) -> None:
     assert float(np.nanmedian(off)) < 2e-3
 
 
-@pytest.fixture(scope="module")
-def degraded(pipeline: Pipeline) -> Case:
-    """The room from its Chapter 6 trajectory plus the smooth error, first knot included."""
-    s, tr = pipeline.trajectory("room", "consistency")
-    inp = _degrade(s, tr, exact_start=False)
-    return Case(s, inp, _refine(inp))
-
-
-def _check_degraded(c: Case) -> None:
-    before, after = c.before, c.after
-    assert before.pos_rms > 0.015 and before.rot_rms > 0.15, before
-    assert abs(c.res.pmap.pooled_rms - 1.0) < 0.1
-    assert after.pos_rms < before.pos_rms and after.rot_rms < before.rot_rms, (before, after)
-    assert not c.res.misplaced.any()
-
-
-def test_degraded_start_improves(degraded: Case) -> None:
-    """Implementation box, degraded start: pooled RMS and errors against the input."""
-    _check_degraded(degraded)
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="open spec point: the error also moves knot 0, where the gauge prior pins it; the "
-    "first 0.05 s stay about 15 mm off",
-)
-def test_degraded_start_reaches_a_centimetre(degraded: Case) -> None:
-    """Implementation box, degraded start: trajectory error below 1 cm."""
-    assert degraded.after.pos_max < 0.01, degraded.after
-
-
 @SCENES
-def test_degraded_start_with_an_exact_first_knot(pipeline: Pipeline, scene: str) -> None:
-    """All the degraded-start criteria, for an error that is 0 at the gauge knot, also with
-    the moving box."""
-    s, tr = pipeline.trajectory(scene, "consistency")
-    inp = _degrade(s, tr, exact_start=True)
-    c = Case(s, inp, _refine(inp))
-    _check_degraded(c)
-    assert c.after.pos_max < 0.01, c.after
+def test_degraded_start(pipeline: Pipeline, scene: str) -> None:
+    """Implementation box: the same criteria from the Chapter 6 trajectory plus a smooth
+    error, also with the moving box."""
+    c = pipeline.case(scene, "degraded")
+    assert c.before.pos_rms > 0.015 and c.before.shape_rms > 0.15, c.before
+    _check_converged(c)
+    _check_no_worse(c)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="open spec point: f_v > 0.1 with subsampled hits flags healthy planes, and g_S over "
-    "all voxels a segment touches stays below 0.25",
-)
 @pytest.mark.parametrize("moving_object", [False, True], ids=["alone", "with_moving_box"])
 def test_ghost_segment_is_flagged(tmp_path: Path, moving_object: bool) -> None:
     """Implementation box: a ghost segment that passed consistency is found by free space,

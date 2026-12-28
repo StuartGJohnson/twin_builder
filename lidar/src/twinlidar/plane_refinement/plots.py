@@ -20,7 +20,8 @@ import numpy as np
 from jaxtyping import Bool, Float64, Int64
 
 from twinlidar import _libs
-from twinlidar.conventions import so3_exp, so3_log
+from twinlidar.conventions import so3_log
+from twinlidar.evaluation.trajectory import rotation_split, trajectory_error
 from twinlidar.plane_refinement.config import PlaneRefinementConfig
 from twinlidar.plane_refinement.freespace import support_cells
 from twinlidar.plane_refinement.refine import (
@@ -42,26 +43,6 @@ INK, MUTED, GRID = "#191919", "#666666", "#e4e4e4"
 BEFORE, AFTER, TRUTH = "#f47230", "#257de0", "#191919"
 FLAGGED, WITHHELD = "#f47230", "#257de0"
 DPI = 130
-
-
-def trajectory_error(
-    estimate: Spline, truth: Spline, t_ns: Int64[np.ndarray, " T"]
-) -> tuple[Float64[np.ndarray, " T"], Float64[np.ndarray, " T"], Spline]:
-    """Position (m) and rotation (deg) error after the best yaw and shift of the truth.
-
-    Yaw and position are the gauge (eq:gauge-prior); roll and pitch are not aligned because
-    gravity makes them observable. Also returns the truth moved into the estimate's frame.
-    """
-    a, b = evaluate(estimate, t_ns), evaluate(truth, t_ns)
-    # Yaw maximising sum tr(R_a^T Rz(yaw) R_b).
-    m = np.einsum("nij,nkj->ik", a.r, b.r)
-    yaw = float(np.arctan2(m[1, 0] - m[0, 1], m[0, 0] + m[1, 1]))
-    rz = so3_exp(np.array([[0.0, 0.0, yaw]]))[0]
-    shift = (a.p - b.p @ rz.T).mean(axis=0)
-    pos = np.linalg.norm(a.p - b.p @ rz.T - shift, axis=1)
-    rot = np.degrees(np.linalg.norm(so3_log(np.swapaxes(a.r, 1, 2) @ (rz @ b.r)), axis=1))
-    moved = Spline(truth.t0_ns, truth.dt_ns, rz @ truth.r, truth.p @ rz.T + shift)
-    return pos, rot, moved
 
 
 def _figure(size: tuple[float, float]) -> Any:  # Any: matplotlib has no usable stubs
@@ -105,13 +86,16 @@ def plot_trajectory(path: Path, before: Spline, after: Spline, truth: Spline | N
     ax = fig.add_subplot(gs[:, 0])
     ax_p, ax_r = fig.add_subplot(gs[0, 1]), fig.add_subplot(gs[1, 1])
     series: list[tuple[str, str, np.ndarray, np.ndarray]] = []
+    splits: dict[str, str] = {}
     if truth is not None:
         _, _, moved = trajectory_error(after, truth, t)
         p = evaluate(moved, t).p
         ax.plot(p[:, 0], p[:, 1], color=TRUTH, lw=3.0, alpha=0.25, label="truth")
         for name, colour, sp in (("start", BEFORE, before), ("refined", AFTER, after)):
             pos, rot, _ = trajectory_error(sp, truth, t)
+            split = rotation_split(sp, truth, t)
             series.append((name, colour, pos, rot))
+            splits[name] = f"tilt {split.tilt_deg:.3f}, shape RMS {split.shape_rms_deg:.3f}"
         what = "error"
     else:
         a, b = evaluate(before, t), evaluate(after, t)
@@ -137,7 +121,11 @@ def plot_trajectory(path: Path, before: Spline, after: Spline, truth: Spline | N
             label=f"{name}: RMS {rms_p * 1e3:.2f}, max {pos.max() * 1e3:.2f} mm",
         )
         ax_r.plot(
-            s, rot, color=colour, lw=1.3, label=f"{name}: RMS {rms_r:.3f}, max {rot.max():.3f} deg"
+            s,
+            rot,
+            color=colour,
+            lw=1.3,
+            label=f"{name}: {splits.get(name, f'RMS {rms_r:.3f}')} deg",
         )
     aligned = " (yaw and shift aligned)" if truth is not None else ""
     _style(ax_p, f"Position {what}{aligned}", "", "mm")

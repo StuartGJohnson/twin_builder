@@ -158,8 +158,8 @@ def write_outputs(
                 name: int(np.count_nonzero(res.label == i)) for i, name in enumerate(LABELS)
             },
             "misplaced_segments": [
-                {"segment": j, "share": share, "planes": held, "flagged_planes": fl}
-                for j, (share, held, fl) in sorted(res.misplaced_verdict.items())
+                {"segment": j, "share": share, "owned_planes": owned, "flagged_planes": fl}
+                for j, (share, owned, fl) in sorted(res.misplaced_verdict.items())
             ],
             "calibration": {
                 "excitation_rad2_s": res.excitation_rad2_s,

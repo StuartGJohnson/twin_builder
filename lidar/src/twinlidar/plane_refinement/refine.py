@@ -141,7 +141,7 @@ class RefinementResult:
         vote_map: plane map of all placed returns that the final votes were taken on.
         verdict: what the last vote said about each segment (misplaced ones excluded).
         misplaced: segments to send back to Chapter 6, shape (J,).
-        misplaced_verdict: per misplaced segment, (q_S, leaves held, flagged ones) at
+        misplaced_verdict: per misplaced segment, (q_S, leaves owned, flagged ones) at
             the vote that found it.
     """
 
@@ -319,8 +319,8 @@ def refine_planes(
                 misplaced[j] = True
                 found[j] = (
                     float(verdict.share[j]),
-                    int(verdict.held[j]),
-                    int(verdict.held_flagged[j]),
+                    int(verdict.owned[j]),
+                    int(verdict.owned_flagged[j]),
                 )
 
     rounds: list[RoundRecord] = []
