@@ -31,16 +31,6 @@ free_space:             # sec:fs-votes
   misplaced_share: 0.25         # [A] q_S: a segment's share of all returns in flagged voxels ...
   misplaced_flagged: 0.25       # [A] ... and g_S: flagged fraction of the voxels it has returns in
 
-motion:                 # sec:motion-check, all [A] starting values
-  cell_m: 0.1                   # cells, on the voxel map's grid offset
-  bin_s: 0.5                    # tau
-  near_m: 0.02                  # rho: a pass comes this close to a non-planar return of the cell
-  beyond_m: 0.2                 # and ends at least this far behind the cell
-  min_count: 5                  # h + p for a bin to be classified
-  occupied_ratio: 4.0           # occupied: h >= ratio * p
-  empty_passes: 8               # empty: h = 0 and p >= this
-  max_mixed_fraction: 0.25      # moving: mixed bins below this fraction of the classified ones
-
 schedule:               # sec:plane-refinement-schedule
   lm_iterations: 3              # [S] inner solve
   max_rounds: 10                # [S] outer rounds per root size
@@ -48,7 +38,10 @@ schedule:               # sec:plane-refinement-schedule
   stop_deg: 0.01                # [S]
 
 calibration:            # sec:plane-refinement-schedule, step 4
-  enabled: true                 # free E and D at the finest size if excitation allows
+  # What to free at the finest size, if the excitation allows. E is factory-calibrated;
+  # freed on a short session it mostly absorbs other error.
+  clock_offset: true            # [S] D
+  extrinsic: false              # [S] E
   # Smallest eigenvalue of the integral of w w^T dt over the session (rad^2/s).
   min_excitation_rad2_s: 0.3    # [S]
-  end_margin_s: 0.025           # [S] returns this close to the trajectory's ends are left out
+  end_margin_s: 0.025           # [S] with D free, returns this close to the ends are left out

@@ -40,18 +40,6 @@ class VotesConfig:
 
 
 @dataclass(frozen=True)
-class MotionConfig:
-    cell_m: float
-    bin_s: float
-    near_m: float
-    beyond_m: float
-    min_count: int
-    occupied_ratio: float
-    empty_passes: int
-    max_mixed_fraction: float
-
-
-@dataclass(frozen=True)
 class ScheduleConfig:
     lm_iterations: int
     max_rounds: int
@@ -61,7 +49,8 @@ class ScheduleConfig:
 
 @dataclass(frozen=True)
 class CalibrationConfig:
-    enabled: bool
+    clock_offset: bool
+    extrinsic: bool
     min_excitation_rad2_s: float
     end_margin_s: float
 
@@ -71,7 +60,6 @@ class PlaneRefinementConfig:
     voxels: VoxelsConfig
     association: AssociationConfig
     free_space: VotesConfig
-    motion: MotionConfig
     schedule: ScheduleConfig
     calibration: CalibrationConfig
 

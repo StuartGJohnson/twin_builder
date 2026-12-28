@@ -161,10 +161,10 @@ def write_outputs(
                 {"segment": j, "share": share, "planes": held, "flagged_planes": fl}
                 for j, (share, held, fl) in sorted(res.misplaced_verdict.items())
             ],
-            "motion_check": {"cells": res.motion.cells, "moving_cells": res.motion.moving_cells},
             "calibration": {
                 "excitation_rad2_s": res.excitation_rad2_s,
-                "free": any(r.calibrated for r in res.rounds),
+                "free_clock_offset": any(r.free.clock_offset for r in res.rounds),
+                "free_extrinsic": any(r.free.extrinsic for r in res.rounds),
                 "delta_lb_s": s.delta_lb_s,
                 "p_bl_change_m": (s.t_bl[:3, 3] - inp.initial.t_bl[:3, 3]).tolist(),
             },

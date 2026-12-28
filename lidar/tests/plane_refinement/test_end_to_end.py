@@ -23,12 +23,12 @@ from twinlidar.plane_refinement.refine import (
     DYNAMIC,
     LABELS,
     MISPLACED,
-    NON_PLANAR,
     PLANAR,
     RefinementResult,
     Segments,
     refine_planes,
 )
+from twinlidar.plane_refinement.solver import Free
 from twinlidar.plane_refinement.stage import RefinementInput, default_noise, write_outputs
 from twinlidar.synthetic import load_synthetic_config, run_synthetic
 from twinlidar.synthetic.config import FaultsConfig
@@ -116,17 +116,65 @@ def _share(res: RefinementResult, of: Bool[np.ndarray, " N"], label: int) -> flo
     return float(np.count_nonzero(res.label[of] == label) / np.count_nonzero(of))
 
 
-@pytest.fixture(scope="module")
-def room(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, RefinementInput]:
-    """A fault-free room with the initialiser's trajectory."""
-    s = _generate(tmp_path_factory.mktemp("plane_refinement") / "room")
-    run_init_stage(s, load_init_config(), load_trajectory_config(), load_ingest_config())
-    return s, _input(s, load_trajectory(s / "init" / "trajectory.npz"))
+@dataclass(frozen=True)
+class Case:
+    """A session refined from the trajectory of an earlier stage."""
+
+    session: Path
+    inp: RefinementInput
+    res: RefinementResult
+
+    @property
+    def before(self) -> Errors:
+        return _errors(self.session, self.inp, self.inp.initial.spline)
+
+    @property
+    def after(self) -> Errors:
+        return _errors(self.session, self.inp, self.res.state.spline)
+
+    @property
+    def box(self) -> Bool[np.ndarray, " N"]:
+        """Returns of the moving box."""
+        return read_column(self.session / "truth" / "points.parquet", "label") == 1
+
+
+class Pipeline:
+    """Rooms run through the earlier stages, each made once per test module.
+
+    ``scene`` is "room" or "box" (the same room with a box crossing it); ``start`` is the
+    stage whose trajectory refinement starts from, "init" (Chapter 5) or "consistency"
+    (Chapter 6).
+    """
+
+    def __init__(self, root: Path) -> None:
+        self._root = root
+        self._cases: dict[tuple[str, str], Case] = {}
+
+    def trajectory(self, scene: str, start: str) -> tuple[Path, Trajectory]:
+        s = self._root / scene
+        if not s.exists():
+            faults = load_synthetic_config().faults
+            _generate(s, replace(faults, moving_object=scene == "box"))
+            run_init_stage(s, load_init_config(), load_trajectory_config(), load_ingest_config())
+        if start == "consistency" and not (s / start).exists():
+            run_consistency_stage(s, load_consistency_config(), load_trajectory_config())
+        return s, load_trajectory(s / start / "trajectory.npz")
+
+    def case(self, scene: str, start: str) -> Case:
+        if (scene, start) not in self._cases:
+            s, tr = self.trajectory(scene, start)
+            inp = _input(s, tr)
+            self._cases[scene, start] = Case(s, inp, _refine(inp))
+        return self._cases[scene, start]
 
 
 @pytest.fixture(scope="module")
-def refined(room: tuple[Path, RefinementInput]) -> RefinementResult:
-    return _refine(room[1])
+def pipeline(tmp_path_factory: pytest.TempPathFactory) -> Pipeline:
+    return Pipeline(tmp_path_factory.mktemp("plane_refinement"))
+
+
+SCENES = pytest.mark.parametrize("scene", ["room", "box"])
+STARTS = pytest.mark.parametrize("start", ["init", "consistency"])
 
 
 def _smooth_noise(n: int, rng: np.random.Generator) -> Float64[np.ndarray, "n 3"]:
@@ -138,14 +186,6 @@ def _smooth_noise(n: int, rng: np.random.Generator) -> Float64[np.ndarray, "n 3"
     return e / float(np.sqrt(np.einsum("ni,ni->", e, e) / n))
 
 
-@pytest.fixture(scope="module")
-def chapter6(room: tuple[Path, RefinementInput]) -> tuple[Path, Trajectory]:
-    """The room's trajectory after the consistency stage."""
-    s, _ = room
-    run_consistency_stage(s, load_consistency_config(), load_trajectory_config())
-    return s, load_trajectory(s / "consistency" / "trajectory.npz")
-
-
 def _degrade(s: Path, tr: Trajectory, exact_start: bool) -> RefinementInput:
     """Add a smooth error of 2 cm and 0.2 deg RMS, optionally growing from 0 over 2 s."""
     sp, rng = tr.spline, np.random.default_rng(0)
@@ -155,31 +195,72 @@ def _degrade(s: Path, tr: Trajectory, exact_start: bool) -> RefinementInput:
     return _input(s, replace(tr, spline=Spline(sp.t0_ns, sp.dt_ns, r, p)))
 
 
-@pytest.fixture(scope="module")
-def degraded(
-    chapter6: tuple[Path, Trajectory],
-) -> tuple[Path, RefinementInput, RefinementResult]:
-    """The room from its Chapter 6 trajectory plus the smooth error, first knot included."""
-    inp = _degrade(*chapter6, exact_start=False)
-    return chapter6[0], inp, _refine(inp)
+@SCENES
+@STARTS
+def test_room_converges(pipeline: Pipeline, scene: str, start: str) -> None:
+    """Implementation box: plane RMS converges to the simulated noise within 10%
+    (eq:pooled-rms) and the trajectory error is below 1 cm, also with the moving box."""
+    c = pipeline.case(scene, start)
+    assert abs(c.res.pmap.pooled_rms - 1.0) < 0.1
+    assert c.after.pos_max < 0.01 and c.after.rot_max < 0.25, c.after
+    assert all(c.res.converged)
+    assert not c.res.misplaced.any()
+    # Only the clock offset is free (sec:plane-refinement-schedule, step 4).
+    assert c.res.rounds[-1].free == Free(clock_offset=True)
+    np.testing.assert_array_equal(c.res.state.t_bl, c.inp.initial.t_bl)
+    still = ~c.box
+    assert _share(c.res, still, PLANAR) > 0.95
+    assert _share(c.res, still, DYNAMIC) < 0.02
 
 
-def test_room_from_the_initialiser(
-    room: tuple[Path, RefinementInput], refined: RefinementResult, tmp_path: Path
-) -> None:
-    """Implementation box: starting from the initialiser, plane RMS converges to the
-    simulated noise within 10% (eq:pooled-rms) and the trajectory error is below 1 cm."""
-    (s, inp), res = room, refined
-    tcfg = load_trajectory_config()
-    assert abs(res.pmap.pooled_rms - 1.0) < 0.1
-    e = _errors(s, inp, res.state.spline)
-    assert e.pos_max < 0.01 and e.rot_max < 0.25, e
-    assert not res.misplaced.any()
-    assert all(res.converged)
+@SCENES
+@STARTS
+def test_position_is_no_worse_than_the_input(pipeline: Pipeline, scene: str, start: str) -> None:
+    """Implementation box: position RMS error no larger than the input trajectory's."""
+    c = pipeline.case(scene, start)
+    assert c.after.pos_rms <= c.before.pos_rms, (c.before, c.after)
+
+
+_TILT = pytest.mark.xfail(
+    strict=True,
+    reason="open spec point: from the Chapter 5 start a constant tilt of the whole map grows by "
+    "0.004 deg (room) and 0.014 deg (box); the rest of the rotation error shrinks",
+)
+
+
+@pytest.mark.parametrize(
+    ("scene", "start"),
+    [
+        pytest.param("room", "init", marks=_TILT),
+        pytest.param("box", "init", marks=_TILT),
+        ("room", "consistency"),
+        ("box", "consistency"),
+    ],
+)
+def test_rotation_is_no_worse_than_the_input(pipeline: Pipeline, scene: str, start: str) -> None:
+    """Implementation box: rotation RMS error no larger than the input trajectory's."""
+    c = pipeline.case(scene, start)
+    assert c.after.rot_rms <= c.before.rot_rms, (c.before, c.after)
+
+
+def test_moving_box_does_not_survive_as_a_surface(pipeline: Pipeline) -> None:
+    """Implementation box: under 5% of the moving box's returns are planar. Its returns in
+    planar voxels are found by the votes; the non-planar rest is left to meshing
+    (sec:moving-objects)."""
+    for start in ("init", "consistency"):
+        c = pipeline.case("box", start)
+        assert np.count_nonzero(c.box) > 10_000
+        dynamic, planar = _share(c.res, c.box, DYNAMIC), _share(c.res, c.box, PLANAR)
+        assert planar < 0.05, planar
+        assert dynamic / (dynamic + planar) > 0.9, (dynamic, planar)
+
+
+def test_outputs_and_figures(pipeline: Pipeline, tmp_path: Path) -> None:
+    """sec:plane-refinement-output on the room from the initialiser, and the figures."""
+    c = pipeline.case("room", "init")
+    s, inp, res = c.session, c.inp, c.res
     everything = np.ones(res.label.shape[0], dtype=bool)
-    assert _share(res, everything, PLANAR) > 0.95
-    assert _share(res, everything, DYNAMIC) < 0.02  # nothing moves in this scene
-
+    tcfg = load_trajectory_config()
     cfg, noise = load_plane_refinement_config(), default_noise()
     out = write_outputs(s, inp, res, cfg, tcfg, noise, 0.0)
     back = load_trajectory(out / "trajectory.npz")
@@ -196,6 +277,8 @@ def test_room_from_the_initialiser(
     assert [z["root_m"] for z in meta["sizes"]] == [2.0, 1.0, 0.5]
     assert sum(z["rounds"] for z in meta["sizes"]) == len(res.rounds)
     assert all(abs(z["pooled_rms"] - 1.0) < 0.1 for z in meta["sizes"])
+    assert meta["calibration"]["free_clock_offset"] is True
+    assert meta["calibration"]["free_extrinsic"] is False
     assert (out / "provenance.yaml").is_file()
 
     # Figures, with and without truth.
@@ -212,29 +295,25 @@ def test_room_from_the_initialiser(
     assert float(np.nanmedian(off)) < 2e-3
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="open spec point: on 30 s, freeing E and D costs about 0.2 mm (1.05 -> 1.23 mm RMS)",
-)
-def test_room_is_no_worse_than_the_initialiser(
-    room: tuple[Path, RefinementInput], refined: RefinementResult
-) -> None:
-    """Implementation box: RMS errors no larger than the input trajectory's."""
-    s, inp = room
-    before, after = _errors(s, inp, inp.initial.spline), _errors(s, inp, refined.state.spline)
-    assert after.pos_rms <= before.pos_rms and after.rot_rms <= before.rot_rms, (before, after)
+@pytest.fixture(scope="module")
+def degraded(pipeline: Pipeline) -> Case:
+    """The room from its Chapter 6 trajectory plus the smooth error, first knot included."""
+    s, tr = pipeline.trajectory("room", "consistency")
+    inp = _degrade(s, tr, exact_start=False)
+    return Case(s, inp, _refine(inp))
 
 
-def test_degraded_start_improves(
-    degraded: tuple[Path, RefinementInput, RefinementResult],
-) -> None:
-    """Implementation box, degraded start: pooled RMS and errors against the input."""
-    s, inp, res = degraded
-    before, after = _errors(s, inp, inp.initial.spline), _errors(s, inp, res.state.spline)
+def _check_degraded(c: Case) -> None:
+    before, after = c.before, c.after
     assert before.pos_rms > 0.015 and before.rot_rms > 0.15, before
-    assert abs(res.pmap.pooled_rms - 1.0) < 0.1
+    assert abs(c.res.pmap.pooled_rms - 1.0) < 0.1
     assert after.pos_rms < before.pos_rms and after.rot_rms < before.rot_rms, (before, after)
-    assert not res.misplaced.any()
+    assert not c.res.misplaced.any()
+
+
+def test_degraded_start_improves(degraded: Case) -> None:
+    """Implementation box, degraded start: pooled RMS and errors against the input."""
+    _check_degraded(degraded)
 
 
 @pytest.mark.xfail(
@@ -242,26 +321,20 @@ def test_degraded_start_improves(
     reason="open spec point: the error also moves knot 0, where the gauge prior pins it; the "
     "first 0.05 s stay about 15 mm off",
 )
-def test_degraded_start_reaches_a_centimetre(
-    degraded: tuple[Path, RefinementInput, RefinementResult],
-) -> None:
+def test_degraded_start_reaches_a_centimetre(degraded: Case) -> None:
     """Implementation box, degraded start: trajectory error below 1 cm."""
-    s, inp, res = degraded
-    e = _errors(s, inp, res.state.spline)
-    assert e.pos_max < 0.01, e
+    assert degraded.after.pos_max < 0.01, degraded.after
 
 
-def test_degraded_start_with_an_exact_first_knot(chapter6: tuple[Path, Trajectory]) -> None:
-    """All the degraded-start criteria, for an error that is 0 at the gauge knot."""
-    s, tr = chapter6
+@SCENES
+def test_degraded_start_with_an_exact_first_knot(pipeline: Pipeline, scene: str) -> None:
+    """All the degraded-start criteria, for an error that is 0 at the gauge knot, also with
+    the moving box."""
+    s, tr = pipeline.trajectory(scene, "consistency")
     inp = _degrade(s, tr, exact_start=True)
-    res = _refine(inp)
-    before, after = _errors(s, inp, inp.initial.spline), _errors(s, inp, res.state.spline)
-    assert before.pos_rms > 0.015 and before.rot_rms > 0.15, before
-    assert abs(res.pmap.pooled_rms - 1.0) < 0.1
-    assert after.pos_max < 0.01, after
-    assert after.pos_rms < before.pos_rms and after.rot_rms < before.rot_rms, (before, after)
-    assert not res.misplaced.any()
+    c = Case(s, inp, _refine(inp))
+    _check_degraded(c)
+    assert c.after.pos_max < 0.01, c.after
 
 
 @pytest.mark.xfail(
@@ -301,60 +374,6 @@ def test_ghost_segment_is_flagged(tmp_path: Path, moving_object: bool) -> None:
     assert listed == expected.tolist()
 
 
-@pytest.fixture(scope="module")
-def moving(
-    tmp_path_factory: pytest.TempPathFactory,
-) -> tuple[Path, RefinementInput, RefinementResult, Bool[np.ndarray, " N"]]:
-    """A room with a box crossing it, refined from the truth, and which returns are the box's."""
-    out = tmp_path_factory.mktemp("plane_refinement") / "moving"
-    s = _generate(out, replace(load_synthetic_config().faults, moving_object=True))
-    inp = _input(s, _truth(s))
-    box = read_column(s / "truth" / "points.parquet", "label") == 1
-    assert np.count_nonzero(box) > 10_000
-    return s, inp, _refine(inp), box
-
-
-def test_moving_box_does_not_survive_as_a_surface(
-    moving: tuple[Path, RefinementInput, RefinementResult, Bool[np.ndarray, " N"]],
-) -> None:
-    """Implementation box: under 5% of the box's returns are planar. Its returns in planar
-    voxels are found by the votes, and it does not disturb the rest."""
-    s, inp, res, box = moving
-    dynamic, planar = _share(res, box, DYNAMIC), _share(res, box, PLANAR)
-    assert planar < 0.05, planar
-    assert dynamic / (dynamic + planar) > 0.9, (dynamic, planar)
-    assert _share(res, ~box, DYNAMIC) < 0.02
-    assert not res.misplaced.any()
-    e = _errors(s, inp, res.state.spline)
-    assert e.pos_max < 0.01, e
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="open spec point: the motion check as written finds 7% of the box's non-planar "
-    "returns, so 48% of the box is dynamic",
-)
-def test_moving_box_is_labelled_dynamic(
-    moving: tuple[Path, RefinementInput, RefinementResult, Bool[np.ndarray, " N"]],
-) -> None:
-    """Implementation box: at least 90% of the box's returns are labelled dynamic."""
-    _, _, res, box = moving
-    assert _share(res, box, DYNAMIC) >= 0.9
-
-
-@pytest.mark.parametrize("scene", ["clutter", "outdoor"])
-def test_motion_check_leaves_still_scenes_alone(tmp_path: Path, scene: str) -> None:
-    """Implementation box: with nothing moving, under 1% of the non-planar returns (furniture;
-    tree proxies) are relabelled by the motion check (sec:motion-check)."""
-    s = _generate(tmp_path / scene, scene=scene)
-    res = _refine(_input(s, _truth(s)))
-    relabelled = int(np.count_nonzero(res.motion.moving))
-    non_planar = relabelled + int(np.count_nonzero(res.label == NON_PLANAR))
-    assert non_planar > 10_000
-    assert relabelled < 0.01 * non_planar, (relabelled, non_planar)
-    assert not res.misplaced.any()
-
-
 def test_clock_offset_is_recovered(tmp_path: Path) -> None:
     """Step 4 of the schedule: a 4 ms clock offset that the start ignores is found."""
     s = _generate(tmp_path / "clock", replace(load_synthetic_config().faults, clock_offset_s=4e-3))
@@ -363,4 +382,4 @@ def test_clock_offset_is_recovered(tmp_path: Path) -> None:
     inp = _input(s, replace(truth, delta_lb_ns=0))
     res = _refine(inp)
     assert res.state.delta_lb_s == pytest.approx(4e-3, abs=1e-4)
-    assert np.linalg.norm(res.state.t_bl[:3, 3] - truth.t_bl[:3, 3]) < 5e-3
+    np.testing.assert_array_equal(res.state.t_bl, truth.t_bl)  # E stays fixed

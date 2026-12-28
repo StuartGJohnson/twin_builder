@@ -22,12 +22,6 @@ from twinlidar.plane_refinement.freespace import (
     support_cells,
     through_counts_numpy,
 )
-from twinlidar.plane_refinement.motion import (
-    build_cells,
-    cell_passes,
-    cell_passes_numpy,
-    classify_cells,
-)
 from twinlidar.plane_refinement.refine import associate, huber_weight
 from twinlidar.plane_refinement.residuals import (
     PlaneTerms,
@@ -37,7 +31,7 @@ from twinlidar.plane_refinement.residuals import (
     plane_blocks,
     plane_blocks_numpy,
 )
-from twinlidar.plane_refinement.solver import Priors, Problem, State, solve_inner
+from twinlidar.plane_refinement.solver import Free, Priors, Problem, State, solve_inner
 from twinlidar.plane_refinement.voxels import (
     NoiseModel,
     PlaneMap,
@@ -355,63 +349,6 @@ def test_judge_segments_needs_both_conditions() -> None:
     assert judge_segments(leaf, seg, flags(0), 2, CFG.free_space).held.tolist() == [4, 7]
 
 
-# --- Motion check -----------------------------------------------------------------------
-
-
-def test_cell_passes_extension_matches_numpy() -> None:
-    rays = _room(20_000, seed=3)
-    rng = np.random.default_rng(4)
-    x = rng.uniform(-1.0, 1.0, (4000, 3))
-    x[:1500] = 0.1 * np.round(x[:1500], 1) + 0.6  # some dense cells
-    cfg = CFG.motion
-    off = CFG.voxels.grid_offset_m
-    cells = build_cells(x, rng.random(4000) < 0.9, cfg.cell_m, off)
-    assert np.all(cells.x >= np.repeat(cells.lo, np.diff(cells.start), axis=0) - 1e-9)
-    ray, cell = cell_passes(cells, rays, cfg, off)
-    ray_np, cell_np = cell_passes_numpy(cells, rays, cfg)
-    assert ray.shape[0] > 500
-    np.testing.assert_array_equal(ray, ray_np)
-    order = np.lexsort((cell, ray))
-    np.testing.assert_array_equal(cell[order], cell_np)
-
-
-def test_cell_passes_needs_a_near_return_and_a_far_end() -> None:
-    """Through the empty part of a cell, or ending just behind it, does not count."""
-    off, cfg = 0.0, CFG.motion
-    bar = np.array([[0.55, 0.05, 0.05]])
-    cells = build_cells(bar, np.ones(1, dtype=bool), cfg.cell_m, off)
-    u = np.tile([1.0, 0.0, 0.0], (4, 1))
-    o = np.array([[0.0, 0.05, 0.05], [0.0, 0.05, 0.065], [0.0, 0.05, 0.075], [0.0, 0.05, 0.05]])
-    r = np.array([1.0, 1.0, 1.0, 0.75])
-    for f in (
-        cell_passes(cells, Rays(o + r[:, None] * u, o, u, r), cfg, off),
-        cell_passes_numpy(cells, Rays(o + r[:, None] * u, o, u, r), cfg),
-    ):
-        assert f[0].tolist() == [0, 1]
-
-
-@pytest.mark.parametrize(
-    ("bins", "moving"),
-    [
-        ([(8, 0), (0, 9)], True),  # occupied, then empty
-        ([(8, 2), (0, 9)], True),  # h = 4 p still counts as occupied
-        ([(8, 0), (0, 7)], False),  # too few passes for an empty bin: mixed
-        ([(8, 0), (5, 5), (0, 9)], False),  # a third of the bins mixed
-        ([(8, 0), (5, 5), (0, 9), (0, 9), (0, 9)], True),  # a fifth mixed
-        ([(8, 0), (5, 5), (0, 9), (0, 9)], False),  # a quarter is not fewer than a quarter
-        ([(8, 0), (2, 2), (0, 9)], True),  # h + p < 5 is not classified
-        ([(8, 0), (9, 1)], False),  # never empty
-        ([(0, 9), (0, 9)], False),  # never occupied
-    ],
-)
-def test_motion_rule(bins: list[tuple[int, int]], moving: bool) -> None:
-    """Bin classes and rule of sec:motion-check, for the second of two cells."""
-    n = 10
-    hit = np.concatenate([np.full(h, n + b) for b, (h, _) in enumerate(bins)]).astype(np.int64)
-    through = np.concatenate([np.full(p, n + b) for b, (_, p) in enumerate(bins)]).astype(np.int64)
-    assert classify_cells(hit, through, 2, n, CFG.motion)[3].tolist() == [False, moving]
-
-
 # --- Inner solve ------------------------------------------------------------------------
 
 
@@ -446,13 +383,15 @@ def _problem_input(
     return state, terms, ImuSamples(t_imu, st.omega_b, acc), priors
 
 
-@pytest.mark.parametrize("calibrate", [False, True])
-def test_step_solves_the_damped_normal_equations(calibrate: bool) -> None:
+@pytest.mark.parametrize(
+    "free", [Free(), Free(clock_offset=True), Free(extrinsic=True), Free(True, True)]
+)
+def test_step_solves_the_damped_normal_equations(free: Free) -> None:
     """The step's right-hand side is minus the gradient of the objective: along any
     direction d, -(H + mu I) step . d equals the derivative of the error."""
     state, terms, imu, priors = _problem_input()
     terms = replace(terms, centre=terms.centre + 0.01)
-    problem = Problem(state, terms, imu, priors, load_trajectory_config(), GRAVITY, calibrate)
+    problem = Problem(state, terms, imu, priors, load_trajectory_config(), GRAVITY, free)
     values = problem.values()
     gtsam = _libs.gtsam()
     mu = 1e20  # far above the gauge's 1e12, so that step = -gradient / mu
@@ -462,7 +401,7 @@ def test_step_solves_the_damped_normal_equations(calibrate: bool) -> None:
         d = gtsam.VectorValues()
         slope = 0.0
         for v, key in enumerate(problem.keys):
-            sensor = calibrate and v >= len(problem.keys) - 2
+            sensor = v >= state.spline.n_knots + state.bias.n_knots
             pose = v < state.spline.n_knots
             use = kind == "all" or {"poses": pose, "sensor": sensor}.get(
                 kind, not pose and not sensor
@@ -497,7 +436,7 @@ def test_solve_recovers_a_perturbed_trajectory(first_return_s: float) -> None:
         m = se3_from_rt(r[k], p[k]) @ se3_exp(xi[k])
         r[k], p[k] = m[:3, :3], m[:3, 3]
     bent = replace(state, spline=Spline(sp.t0_ns, sp.dt_ns, r, p))
-    res = solve_inner(bent, terms, imu, priors, load_trajectory_config(), GRAVITY, 10, False)
+    res = solve_inner(bent, terms, imu, priors, load_trajectory_config(), GRAVITY, 10, Free())
     assert res.error_after < 1e-2 * res.error_before
     seen = slice(8, sp.n_knots - 2)
     err = np.linalg.norm(res.state.spline.p - sp.p, axis=1)[seen]

@@ -10,14 +10,22 @@
 #include <stdexcept>
 #include <unordered_map>
 
-#include "twinlidar/grid.hpp"
 #include "twinlidar/parallel.hpp"
 
 namespace twinlidar {
 
 namespace {
 
+constexpr int kAxisBits = 21;  // voxel index bits per axis, as twinlidar.init.voxel_map
+constexpr std::int64_t kAxisOffset = std::int64_t{1} << (kAxisBits - 1);
 constexpr int kSubBits = 6;  // sub-cell index bits per axis
+
+std::int64_t pack_voxel(std::int64_t i, std::int64_t j, std::int64_t k) {
+  return ((i + kAxisOffset) << (2 * kAxisBits)) | ((j + kAxisOffset) << kAxisBits) |
+         (k + kAxisOffset);
+}
+
+std::int64_t cell(double x, double size) { return static_cast<std::int64_t>(std::floor(x / size)); }
 
 /// Weighted centroid, eigenvalues of A / W and eigenvectors (eq:weighted-cov).
 struct Pca {
@@ -85,7 +93,7 @@ class RootBuilder {
     for (const std::int64_t i : idx) {
       std::size_t octant = 0;
       for (int a = 0; a < 3; ++a) {
-        const std::int64_t c = cell_index(x_(i, a) - opt_.grid_offset_m, h);
+        const std::int64_t c = cell(x_(i, a) - opt_.grid_offset_m, h);
         octant = 2 * octant + static_cast<std::size_t>(c & 1);
       }
       child[octant].push_back(i);
@@ -120,7 +128,7 @@ std::vector<Leaf> build_leaves(const Eigen::Ref<const RowMatX3>& x,
     if (!use[i]) continue;
     std::array<std::int64_t, 3> c{};
     for (std::size_t a = 0; a < 3; ++a) {
-      c[a] = cell_index(x(i, static_cast<Eigen::Index>(a)) - opt.grid_offset_m, opt.root_m);
+      c[a] = cell(x(i, static_cast<Eigen::Index>(a)) - opt.grid_offset_m, opt.root_m);
       if (c[a] < -kAxisOffset || c[a] >= kAxisOffset) {
         throw std::invalid_argument("return outside the voxel key range");
       }
@@ -168,7 +176,7 @@ void through_counts(double root_m, double grid_offset_m, const LeafPlanes& leave
     std::array<std::int64_t, 3> c{};
     for (std::size_t a = 0; a < 3; ++a) {
       const auto ax = static_cast<Eigen::Index>(a);
-      c[a] = cell_index(leaves.lo(v, ax) + 0.5 * leaves.size(v) - grid_offset_m, root_m);
+      c[a] = cell(leaves.lo(v, ax) + 0.5 * leaves.size(v) - grid_offset_m, root_m);
     }
     roots[pack_voxel(c[0], c[1], c[2])].push_back(v);
   }
@@ -184,7 +192,7 @@ void through_counts(double root_m, double grid_offset_m, const LeafPlanes& leave
     const Vec3 local = (o.row(i) + s * u.row(i) - leaves.lo.row(v)).transpose();
     if (local.minCoeff() < 0.0 || local.maxCoeff() >= leaves.size(v)) return false;
     std::int64_t key = static_cast<std::int64_t>(v);
-    for (int a = 0; a < 3; ++a) key = (key << kSubBits) | cell_index(local(a), subcell_m);
+    for (int a = 0; a < 3; ++a) key = (key << kSubBits) | cell(local(a), subcell_m);
     return std::binary_search(support.begin(), support.end(), key);
   };
 
@@ -194,16 +202,38 @@ void through_counts(double root_m, double grid_offset_m, const LeafPlanes& leave
   parallel_for(static_cast<std::size_t>(o.rows()), 5000, [&](std::size_t begin, std::size_t end) {
     for (std::size_t ray = begin; ray < end; ++ray) {
       const auto i = static_cast<Eigen::Index>(ray);
-      const Vec3 origin = o.row(i).transpose() - Vec3::Constant(grid_offset_m);
-      traverse(origin, u.row(i).transpose(), r[i], root_m, [&](std::int64_t key, double) {
-        const auto it = roots.find(key);
-        if (it == roots.end()) return;
-        for (const Eigen::Index v : it->second) {
-          if (crosses(v, i)) {
-            counts[static_cast<std::size_t>(v)].fetch_add(1, std::memory_order_relaxed);
+      // 3D DDA over the root voxels from the origin to the return.
+      std::array<std::int64_t, 3> c{};
+      std::array<std::int64_t, 3> step{};
+      std::array<double, 3> t_max{};
+      std::array<double, 3> t_delta{};
+      for (std::size_t a = 0; a < 3; ++a) {
+        const auto ax = static_cast<Eigen::Index>(a);
+        const double x = o(i, ax) - grid_offset_m;
+        const double d = u(i, ax);
+        c[a] = cell(x, root_m);
+        step[a] = d > 0.0 ? 1 : -1;
+        const double face = static_cast<double>(c[a] + (d > 0.0 ? 1 : 0)) * root_m;
+        const double inf = std::numeric_limits<double>::infinity();
+        t_max[a] = d == 0.0 ? inf : (face - x) / d;
+        t_delta[a] = d == 0.0 ? inf : root_m / std::abs(d);
+      }
+      double t = 0.0;
+      while (t <= r[i]) {
+        const auto it = roots.find(pack_voxel(c[0], c[1], c[2]));
+        if (it != roots.end()) {
+          for (const Eigen::Index v : it->second) {
+            if (crosses(v, i)) {
+              counts[static_cast<std::size_t>(v)].fetch_add(1, std::memory_order_relaxed);
+            }
           }
         }
-      });
+        const std::size_t a =
+            static_cast<std::size_t>(std::min_element(t_max.begin(), t_max.end()) - t_max.begin());
+        t = t_max[a];
+        t_max[a] += t_delta[a];
+        c[a] += step[a];
+      }
     }
   });
   for (Eigen::Index v = 0; v < n_leaves; ++v) through[v] = counts[static_cast<std::size_t>(v)];

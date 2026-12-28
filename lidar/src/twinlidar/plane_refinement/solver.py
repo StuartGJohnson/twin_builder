@@ -135,8 +135,17 @@ def _normal_blocks(
     return np.swapaxes(jr, 1, 2) @ jr
 
 
+@dataclass(frozen=True)
+class Free:
+    """Sensor parameters that a solve may change (sec:plane-refinement-schedule, step 4)."""
+
+    extrinsic: bool = False
+    clock_offset: bool = False
+
+
 class Problem:
-    """The objective of one inner solve. Variables: pose knots, bias knots, E, D."""
+    """The objective of one inner solve. Variables: pose knots, bias knots, then E and D if
+    they are free."""
 
     def __init__(
         self,
@@ -146,14 +155,14 @@ class Problem:
         priors: Priors,
         tcfg: TrajectoryConfig,
         gravity_m_s2: float,
-        calibrate: bool,
+        free: Free,
     ) -> None:
         gtsam = _libs.gtsam()
         self.start = start
         self.terms = terms
         self.imu = imu
         self.g = gravity_m_s2
-        self.calibrate = calibrate
+        self.free = free
         sg, sa = imu_sigmas(tcfg.imu_noise, float(np.median(np.diff(imu.t_ns))) * 1e-9)
         self.w_imu: Float64[np.ndarray, "6"] = np.r_[np.full(3, 1.0 / sg), np.full(3, 1.0 / sa)]
         dt2 = (start.spline.dt_ns * 1e-9) ** 2
@@ -178,9 +187,11 @@ class Problem:
             )
         )
         self.native.add(gauge_prior(priors.t_wb0, tcfg.priors))
-        if calibrate:
-            self.keys += [EXTRINSIC_KEY, CLOCK_KEY]
+        if free.extrinsic:
+            self.keys.append(EXTRINSIC_KEY)
             self.native.add(extrinsic_prior(priors.t_bl, tcfg.priors))
+        if free.clock_offset:
+            self.keys.append(CLOCK_KEY)
             self.native.add(clock_offset_prior(tcfg.priors))
 
     def values(self) -> Any:  # Any: gtsam.Values
@@ -188,16 +199,18 @@ class Problem:
         values = gtsam.Values()
         insert_spline(values, self.start.spline)
         insert_bias(values, self.start.bias)
-        if self.calibrate:
+        if self.free.extrinsic:
             values.insert(EXTRINSIC_KEY, gtsam.Pose3(self.start.t_bl))
+        if self.free.clock_offset:
             values.insert(CLOCK_KEY, np.array([self.start.delta_lb_s]))
         return values
 
     def state(self, values: Any) -> State:  # Any: gtsam.Values
         s = self.start
         t_bl, delta = s.t_bl, s.delta_lb_s
-        if self.calibrate:
+        if self.free.extrinsic:
             t_bl = np.asarray(values.atPose3(EXTRINSIC_KEY).matrix(), dtype=np.float64)
+        if self.free.clock_offset:
             delta = float(values.atVector(CLOCK_KEY)[0])
         return State(
             spline_from_values(values, s.spline), bias_from_values(values, s.bias), t_bl, delta
@@ -209,17 +222,33 @@ class Problem:
 
     def _returns(self, s: State) -> _Quadratic:
         """eq:p2plane, one term per knot interval that holds returns."""
-        blocks = plane_blocks(s.spline, self.terms, s.t_bl, s.delta_lb_s, self.calibrate)
+        free_any = self.free.extrinsic or self.free.clock_offset
+        blocks = plane_blocks(s.spline, self.terms, s.t_bl, s.delta_lb_s, free_any)
         k = np.flatnonzero(np.trace(blocks, axis1=1, axis2=2) != 0.0)
         blocks = blocks[k]
         variables = k[:, None] + np.arange(-1, 3)
-        if self.calibrate:
-            n = len(self.keys)
-            variables = np.c_[variables, np.full(k.shape[0], n - 2), np.full(k.shape[0], n - 1)]
-            padded = np.zeros((k.shape[0], 37, 37))  # columns 31..35 pad D
-            at = np.r_[np.arange(31), 36]
-            padded[:, at[:, None], at] = blocks
+        if free_any:
+            # Columns: knots 0..23, E 24..29, D 30, residual 31. Keep the free ones; D fills
+            # the first of its _DIM columns and the rest stay 0.
+            use, at = [np.arange(24)], [np.arange(24)]
+            width = 24
+            sensor: list[int] = []
+            if self.free.extrinsic:
+                use.append(np.arange(24, 30))
+                at.append(np.arange(width, width + 6))
+                width += _DIM
+                sensor.append(self.keys.index(EXTRINSIC_KEY))
+            if self.free.clock_offset:
+                use.append(np.array([30]))
+                at.append(np.array([width]))
+                width += _DIM
+                sensor.append(self.keys.index(CLOCK_KEY))
+            src = np.concatenate([*use, np.array([31])])
+            dst = np.concatenate([*at, np.array([width])])
+            padded = np.zeros((k.shape[0], width + 1, width + 1))
+            padded[:, dst[:, None], dst] = blocks[:, src[:, None], src]
             blocks = padded
+            variables = np.c_[variables, np.tile(np.array(sensor), (k.shape[0], 1))]
         return _Quadratic(variables.astype(np.int64), blocks)
 
     def _imu(self, s: State) -> list[_Quadratic]:
@@ -248,7 +277,7 @@ class Problem:
         return _Quadratic(idx.astype(np.int64), _normal_blocks(j * w[None, :, None], sm.r * w))
 
     def dim(self, variable: int) -> int:
-        return 1 if self.calibrate and variable == len(self.keys) - 1 else _DIM
+        return 1 if self.keys[variable] == CLOCK_KEY else _DIM
 
     def error(self, values: Any, quadratics: list[_Quadratic]) -> float:  # Any: gtsam.Values
         return sum(q.error for q in quadratics) + float(self.native.error(values))
@@ -341,14 +370,14 @@ def solve_inner(
     tcfg: TrajectoryConfig,
     gravity_m_s2: float,
     max_iterations: int,
-    calibrate: bool,
+    free: Free,
 ) -> SolveResult:
     """Levenberg-Marquardt on eq:plane-refinement-objective with planes frozen.
 
     Terms: eq:p2plane; the IMU residuals (sec:imu-residuals); the bias random walk, with
     bias knot 0 tied to its prior as in sec:static-start; the gauge prior; and the weak knot
     smoothness prior of eq:knot-smooth, which only matters where neither returns nor IMU
-    samples constrain a knot. With ``calibrate``, E and D are free under their priors
+    samples constrain a knot. With ``free``, E and D are free under their priors
     (sec:extrinsic, sec:clock-model). The damping starts at 1e-5 and moves by factors of 10,
     GTSAM's defaults.
 
@@ -360,9 +389,9 @@ def solve_inner(
         tcfg: IMU noise, prior sigmas and smoothness sigmas.
         gravity_m_s2: g.
         max_iterations: LM iterations.
-        calibrate: free E and D.
+        free: which of E and D to free.
     """
-    problem = Problem(state, terms, imu, priors, tcfg, gravity_m_s2, calibrate)
+    problem = Problem(state, terms, imu, priors, tcfg, gravity_m_s2, free)
     values = problem.values()
     current = state
     quadratics = problem.quadratics(state)

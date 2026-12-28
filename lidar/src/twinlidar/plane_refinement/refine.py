@@ -24,9 +24,8 @@ from twinlidar.plane_refinement.freespace import (
     free_space_votes,
     judge_segments,
 )
-from twinlidar.plane_refinement.motion import MotionResult, motion_check
 from twinlidar.plane_refinement.residuals import PlaneTerms, limit_groups, place_returns
-from twinlidar.plane_refinement.solver import State, priors_from, solve_inner
+from twinlidar.plane_refinement.solver import Free, State, priors_from, solve_inner
 from twinlidar.plane_refinement.voxels import (
     NoiseModel,
     PlaneMap,
@@ -45,7 +44,7 @@ UNUSED: int = 0  # never placed: body-masked, near the ends, or in a segment Cha
 PLANAR: int = 1  # planar inlier
 NON_PLANAR: int = 2
 OUTLIER: int = 3  # gated: beyond 3 sigma_n or 80 deg incidence
-DYNAMIC: int = 4  # in a leaf flagged by free space, or in a moving cell (sec:motion-check)
+DYNAMIC: int = 4  # in a leaf flagged by free space
 MISPLACED: int = 5  # in a misplaced segment
 LABELS: tuple[str, ...] = (
     "unused",
@@ -100,7 +99,7 @@ class RoundRecord:
         iterations: accepted LM iterations.
         update_m, update_deg: largest knot update.
         imu_rms: RMS of whitened IMU residuals after the solve.
-        calibrated: E and D were free.
+        free: what was free besides the trajectory and the biases.
         delta_lb_s: clock offset after the solve (s).
     """
 
@@ -120,7 +119,7 @@ class RoundRecord:
     update_m: float
     update_deg: float
     imu_rms: float
-    calibrated: bool
+    free: Free
     delta_lb_s: float
 
 
@@ -141,7 +140,6 @@ class RefinementResult:
         votes: final free-space votes, against ``vote_map``.
         vote_map: plane map of all placed returns that the final votes were taken on.
         verdict: what the last vote said about each segment (misplaced ones excluded).
-        motion: outcome of the motion check, over ``index``.
         misplaced: segments to send back to Chapter 6, shape (J,).
         misplaced_verdict: per misplaced segment, (q_S, leaves held, flagged ones) at
             the vote that found it.
@@ -158,7 +156,6 @@ class RefinementResult:
     votes: Votes
     vote_map: PlaneMap
     verdict: SegmentVerdict
-    motion: MotionResult
     misplaced: Bool[np.ndarray, " J"]
     misplaced_verdict: dict[int, tuple[float, int, int]]
 
@@ -265,11 +262,15 @@ def refine_planes(
     imu = _imu_inside(data, state.spline, state.bias)
     priors = priors_from(state)
     excitation = rotation_excitation(imu, state.bias.gyro.mean(axis=0))
-    may_calibrate = cfg.calibration.enabled and excitation > cfg.calibration.min_excitation_rad2_s
+    excited = excitation > cfg.calibration.min_excitation_rad2_s
+    may_free = Free(
+        extrinsic=cfg.calibration.extrinsic and excited,
+        clock_offset=cfg.calibration.clock_offset and excited,
+    )
 
     # Returns to place. A free clock offset may move times, so keep clear of the ends.
     guard_s = abs(state.delta_lb_s)
-    if may_calibrate:
+    if may_free.clock_offset:
         guard_s += cfg.calibration.end_margin_s
     guard = round(guard_s * 1e9)
     sp0 = state.spline
@@ -325,7 +326,7 @@ def refine_planes(
     rounds: list[RoundRecord] = []
     converged: list[bool] = []
     for size_i, root_m in enumerate(cfg.voxels.root_m):
-        calibrate = may_calibrate and size_i == len(cfg.voxels.root_m) - 1
+        free = may_free if size_i == len(cfg.voxels.root_m) - 1 else Free()
         done = False
         for rnd in range(cfg.schedule.max_rounds):
             rays = place_returns(state.spline, t, x_l, state.t_bl, state.delta_lb_s)
@@ -359,7 +360,7 @@ def refine_planes(
                 tcfg,
                 gravity_m_s2,
                 cfg.schedule.lm_iterations,
-                calibrate,
+                free,
             )
             state = sol.state
             n_out = int(np.count_nonzero(assoc.outlier))
@@ -380,7 +381,7 @@ def refine_planes(
                 update_m=sol.max_update_m,
                 update_deg=sol.max_update_deg,
                 imu_rms=sol.imu_rms,
-                calibrated=calibrate,
+                free=free,
                 delta_lb_s=state.delta_lb_s,
             )
             rounds.append(rec)
@@ -406,15 +407,6 @@ def refine_planes(
     placed[assoc.outlier] = OUTLIER
     placed[dynamic] = DYNAMIC
     placed[out] = MISPLACED
-    motion = motion_check(
-        rays,
-        t,
-        placed == NON_PLANAR,
-        ray_index[~out[ray_index]],
-        cfg.motion,
-        cfg.voxels.grid_offset_m,
-    )
-    placed[motion.moving] = DYNAMIC
     label = np.full(data.t_ns.shape[0], UNUSED, dtype=np.int8)
     label[index] = placed
     return RefinementResult(
@@ -429,7 +421,6 @@ def refine_planes(
         votes=votes,
         vote_map=vote_map,
         verdict=verdict,
-        motion=motion,
         misplaced=misplaced,
         misplaced_verdict=found,
     )
