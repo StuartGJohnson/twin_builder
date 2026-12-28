@@ -190,29 +190,46 @@ The same walk twice: once with nothing moving, and once while a box slides along
 one wall at 0.5 m/s. To generate the second recording, pass `twinlidar synthetic`
 a `--config` file with `duration_s: 30.0` and `faults: {moving_object: true}`.
 
-![Reconstruction, 30 s room without the box](lidar/docs/images/plane_refinement/room_30s_reconstruction.png)
+![Reconstruction, 30 s room without the moving box](lidar/docs/images/plane_refinement/room_30s_reconstruction.png)
 
-*Reconstruction without the box.*
+*Reconstruction without the moving box.*
 
 ![Reconstruction, 30 s room with the moving box](lidar/docs/images/plane_refinement/moving_box_30s_reconstruction.png)
 
-*Reconstruction with the box.* The walls and floor are as accurate as without it,
-but the volume the box swept is left behind in orange. 55% of the box's returns
-fit no plane, so meshing receives them. This is a known limitation of this stage:
-meshing will have to clear the volume, using the rays that crossed it before and
-after the box.
+*Reconstruction with the moving box.* The walls and floor are about as accurate as
+without it, but the volume the moving box swept is left behind in orange. 55% of
+the moving box's returns fit no plane, so meshing receives them. This is a known
+limitation of this stage: meshing will have to clear the volume, using the rays
+that crossed it before and after the moving box.
 
 ![Plane model, 30 s room with the moving box](lidar/docs/images/plane_refinement/moving_box_30s_planes.png)
 
-*Plane model with the box.* The box itself is gone: only 2% of its returns are
-left in planes. The floor under its path is patchy and thicker.
+*Plane model with the moving box.* The moving box itself is gone: only 2% of its
+returns are left in planes. It does leave darker patches, up to about 1.5 on the
+colour scale, on the floor under its path and on the wall behind it. There the
+measured thickness really is up to 1.5 times what sensor noise gives, but the
+surface itself is not thicker. Thickness is an RMS distance from the plane, which
+squares each distance, so a few returns far from the plane count for a lot.
+
+For example, one dark 0.5 m patch of wall holds 2,357 returns. Seven of them lie
+about 14 cm in front of the wall, and those seven raise its thickness from 7.5 mm
+(sensor noise alone) to 10.7 mm. The stray returns come from the moving box in two
+ways:
+
+* **On the wall**, some beams clipped the edge of the moving box and also hit the
+  wall, which gives a range in between. They are rejected as outliers, and they
+  shift the wall by only about 0.1 mm.
+* **On the floor**, 1.4% of the returns come from the lowest few centimetres of the
+  moving box's sides. They lift the floor by about 0.5 mm on average, and by about
+  1.5 mm in the worst patches. About half of them lie so close to the floor that
+  they are kept as part of it.
 
 ![Trajectory error, 30 s room with the moving box](lidar/docs/images/plane_refinement/moving_box_30s_trajectory.png)
 
-*Trajectory error with the box, before and after.*
+*Trajectory error with the moving box, before and after.*
 
 ![Labels, 30 s room with the moving box](lidar/docs/images/plane_refinement/moving_box_30s_labels.png)
 
-*Labels with the box.* 40% of the box is labelled dynamic, mostly its front face
-(right), and 55% non-planar (middle). Some faces of the fixed furniture are also
+*Labels with the moving box.* 40% of the moving box is labelled dynamic, mostly its
+front face (right), and 55% non-planar (middle). Some faces of the fixed furniture are also
 labelled dynamic.
