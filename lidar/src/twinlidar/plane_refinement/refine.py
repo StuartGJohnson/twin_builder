@@ -24,6 +24,7 @@ from twinlidar.plane_refinement.freespace import (
     free_space_votes,
     judge_segments,
 )
+from twinlidar.plane_refinement.motion import MotionResult, motion_check
 from twinlidar.plane_refinement.residuals import PlaneTerms, limit_groups, place_returns
 from twinlidar.plane_refinement.solver import State, priors_from, solve_inner
 from twinlidar.plane_refinement.voxels import (
@@ -40,12 +41,12 @@ from twinlidar.trajectory.residuals import BiasKnots
 from twinlidar.trajectory.spline import Spline, segment
 
 # Per-return labels (Chapter 7, Output).
-UNUSED: int = 0  # sensor-fixed, in an excluded segment, or outside the spline
+UNUSED: int = 0  # never placed: body-masked, near the ends, or in a segment Chapter 6 excluded
 PLANAR: int = 1  # planar inlier
 NON_PLANAR: int = 2
 OUTLIER: int = 3  # gated: beyond 3 sigma_n or 80 deg incidence
-DYNAMIC: int = 4  # in a leaf flagged by free space
-MISPLACED: int = 5  # in a segment sent back to Chapter 6
+DYNAMIC: int = 4  # in a leaf flagged by free space, or in a moving cell (sec:motion-check)
+MISPLACED: int = 5  # in a misplaced segment
 LABELS: tuple[str, ...] = (
     "unused",
     "planar",
@@ -94,7 +95,7 @@ class RoundRecord:
         terms: returns in the inner solve.
         gated: fraction of returns in unflagged leaves that the gate rejected.
         rms_m: median surface thickness over leaves (m), before the solve.
-        rms_ratio: median over leaves of thickness over the noise model's prediction.
+        pooled_rms: eq:pooled-rms of the map, before the solve.
         error_before, error_after: graph error of the inner solve.
         iterations: accepted LM iterations.
         update_m, update_deg: largest knot update.
@@ -112,7 +113,7 @@ class RoundRecord:
     terms: int
     gated: float
     rms_m: float
-    rms_ratio: float
+    pooled_rms: float
     error_before: float
     error_after: float
     iterations: int
@@ -140,8 +141,9 @@ class RefinementResult:
         votes: final free-space votes, against ``vote_map``.
         vote_map: plane map of all placed returns that the final votes were taken on.
         verdict: what the last vote said about each segment (misplaced ones excluded).
+        motion: outcome of the motion check, over ``index``.
         misplaced: segments to send back to Chapter 6, shape (J,).
-        misplaced_verdict: per misplaced segment, (share, own leaves, own flagged leaves) at
+        misplaced_verdict: per misplaced segment, (q_S, leaves held, flagged ones) at
             the vote that found it.
     """
 
@@ -156,6 +158,7 @@ class RefinementResult:
     votes: Votes
     vote_map: PlaneMap
     verdict: SegmentVerdict
+    motion: MotionResult
     misplaced: Bool[np.ndarray, " J"]
     misplaced_verdict: dict[int, tuple[float, int, int]]
 
@@ -267,7 +270,7 @@ def refine_planes(
     # Returns to place. A free clock offset may move times, so keep clear of the ends.
     guard_s = abs(state.delta_lb_s)
     if may_calibrate:
-        guard_s += 5.0 * tcfg.priors.clock_offset_sigma_s
+        guard_s += cfg.calibration.end_margin_s
     guard = round(guard_s * 1e9)
     sp0 = state.spline
     seg_all = segments.of(data.t_ns)
@@ -308,15 +311,15 @@ def refine_planes(
             verdict = judge_segments(
                 pmap.leaf, seg, votes.flagged, max(segments.n, 1), cfg.free_space
             )
-            bad = np.flatnonzero(verdict.bad)
+            bad = np.flatnonzero(verdict.misplaced)
             if segments.n == 0 or bad.shape[0] == 0:
                 return pmap, votes, verdict
             for j in bad.tolist():
                 misplaced[j] = True
                 found[j] = (
                     float(verdict.share[j]),
-                    int(verdict.own[j]),
-                    int(verdict.own_flagged[j]),
+                    int(verdict.held[j]),
+                    int(verdict.held_flagged[j]),
                 )
 
     rounds: list[RoundRecord] = []
@@ -370,7 +373,7 @@ def refine_planes(
                 terms=terms.n,
                 gated=n_out / max(n_out + int(np.count_nonzero(assoc.inlier)), 1),
                 rms_m=float(np.median(pmap.rms)),
-                rms_ratio=float(np.median(pmap.rms / pmap.expected_rms)),
+                pooled_rms=pmap.pooled_rms,
                 error_before=sol.error_before,
                 error_after=sol.error_after,
                 iterations=sol.iterations,
@@ -403,6 +406,15 @@ def refine_planes(
     placed[assoc.outlier] = OUTLIER
     placed[dynamic] = DYNAMIC
     placed[out] = MISPLACED
+    motion = motion_check(
+        rays,
+        t,
+        placed == NON_PLANAR,
+        ray_index[~out[ray_index]],
+        cfg.motion,
+        cfg.voxels.grid_offset_m,
+    )
+    placed[motion.moving] = DYNAMIC
     label = np.full(data.t_ns.shape[0], UNUSED, dtype=np.int8)
     label[index] = placed
     return RefinementResult(
@@ -417,6 +429,7 @@ def refine_planes(
         votes=votes,
         vote_map=vote_map,
         verdict=verdict,
+        motion=motion,
         misplaced=misplaced,
         misplaced_verdict=found,
     )

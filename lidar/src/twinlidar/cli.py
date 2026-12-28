@@ -129,8 +129,8 @@ def _plane_refinement(args: argparse.Namespace) -> int:
 
     def report(r: RoundRecord) -> None:
         print(
-            f"  s0 {r.root_m:g} m round {r.round}: planes {r.leaves}, thickness/expected "
-            f"{r.rms_ratio:.4f}, largest update {r.update_m * 1e3:.2f} mm {r.update_deg:.4f} deg",
+            f"  s0 {r.root_m:g} m round {r.round}: planes {r.leaves}, pooled RMS "
+            f"{r.pooled_rms:.4f}, largest update {r.update_m * 1e3:.2f} mm {r.update_deg:.4f} deg",
             flush=True,
         )
 
@@ -142,14 +142,17 @@ def _plane_refinement(args: argparse.Namespace) -> int:
     pm = res.pmap
     print(
         f"  planes {pm.n_leaves}, median thickness {np.median(pm.rms) * 1e3:.2f} mm, "
-        f"{np.median(pm.rms / pm.expected_rms):.4f} of the noise model's"
+        f"pooled RMS {pm.pooled_rms:.4f} of the noise"
     )
     counts = np.bincount(res.label, minlength=len(LABELS)).tolist()
     print("  returns: " + ", ".join(f"{k} {n}" for k, n in zip(LABELS, counts, strict=True)))
     if not all(res.converged):
         print("  warning: stopped at the round limit before converging", file=sys.stderr)
     for j in np.flatnonzero(res.misplaced).tolist():
-        print(f"  warning: segment {j} is misplaced, back to consistency", file=sys.stderr)
+        print(
+            f"  warning: segment {j} is misplaced: re-run consistency with it untrusted",
+            file=sys.stderr,
+        )
     if args.plots is not None:
         from twinlidar.plane_refinement.plots import write_plots
 

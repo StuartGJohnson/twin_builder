@@ -16,8 +16,8 @@ find_package(Python REQUIRED COMPONENTS Interpreter Development.Module)
 find_package(pybind11 CONFIG REQUIRED)
 find_package(Eigen3 CONFIG REQUIRED)
 find_package(Threads REQUIRED)
-pybind11_add_module(_core cpp/src/bindings.cpp cpp/src/point_plane.cpp cpp/src/spline.cpp
-                    cpp/src/voxels.cpp)
+pybind11_add_module(_core cpp/src/bindings.cpp cpp/src/motion.cpp cpp/src/point_plane.cpp
+                    cpp/src/spline.cpp cpp/src/voxels.cpp)
 target_include_directories(_core PRIVATE cpp/include)
 target_link_libraries(_core PRIVATE Eigen3::Eigen Threads::Threads)
 target_compile_options(_core PRIVATE -Wall -Wextra)

@@ -22,6 +22,12 @@ from twinlidar.plane_refinement.freespace import (
     support_cells,
     through_counts_numpy,
 )
+from twinlidar.plane_refinement.motion import (
+    build_cells,
+    cell_passes,
+    cell_passes_numpy,
+    classify_cells,
+)
 from twinlidar.plane_refinement.refine import associate, huber_weight
 from twinlidar.plane_refinement.residuals import (
     PlaneTerms,
@@ -312,18 +318,98 @@ def test_through_counts_extension_matches_numpy() -> None:
     assert np.count_nonzero(walls) > 20 and not np.any(votes.flagged[walls])
 
 
+def test_votes_count_hits_from_the_ray_subsample() -> None:
+    """hit_v holds subsampled returns only, so f_v does not depend on point density."""
+    rays = _room(30_000)
+    m = build_leaves(rays, np.ones(30_000, dtype=bool), 1.0, CFG.voxels, NOISE)
+    sub = np.arange(0, 30_000, 3)
+    votes = free_space_votes(m, rays, sub, CFG.free_space, NOISE, CFG.voxels.grid_offset_m)
+    leaf = m.leaf[sub]
+    np.testing.assert_array_equal(votes.hit, np.bincount(leaf[leaf >= 0], minlength=m.n_leaves))
+
+
 def test_judge_segments_needs_both_conditions() -> None:
-    """Bad: most of the flagged returns, and more than half of its own leaves flagged."""
-    leaf = np.repeat(np.arange(6), 10).astype(np.int64)
-    seg = np.repeat([0, 0, 0, 1, 1, 1], 10).astype(np.int64)
-    flag = np.array([True, True, False, False, False, False])
-    v = judge_segments(leaf, seg, flag, 2, CFG.free_space)
-    assert v.bad.tolist() == [True, False]
-    assert v.own.tolist() == [3, 3] and v.own_flagged.tolist() == [2, 0]
-    one = np.array([True, False, False, False, False, False])  # one of three own leaves
-    assert not judge_segments(leaf, seg, one, 2, CFG.free_space).bad.any()
-    both = np.array([True, True, False, True, True, False])  # half of the flagged returns each
-    assert not judge_segments(leaf, seg, both, 2, CFG.free_space).bad.any()
+    """Misplaced: q_S > 0.25 of the flagged returns, and g_S > 0.25 of the leaves that hold
+    any of the segment's returns flagged."""
+    leaf = np.repeat(np.arange(10), 10).astype(np.int64)
+    seg = np.repeat([0] * 4 + [1] * 6, 10).astype(np.int64)
+
+    def flags(*leaves: int) -> np.ndarray:
+        f = np.zeros(10, dtype=bool)
+        f[list(leaves)] = True
+        return f
+
+    v = judge_segments(leaf, seg, flags(0, 1), 2, CFG.free_space)
+    assert v.misplaced.tolist() == [True, False]
+    assert v.held.tolist() == [4, 6] and v.held_flagged.tolist() == [2, 0]
+    # One of four leaves is not above 0.25.
+    assert not judge_segments(leaf, seg, flags(0), 2, CFG.free_space).misplaced.any()
+    # Two segments can fall together ...
+    both = judge_segments(leaf, seg, flags(0, 1, 4, 5), 2, CFG.free_space)
+    assert both.misplaced.tolist() == [True, True]
+    # ... and one with a small share of the flagged returns does not.
+    share = judge_segments(leaf, seg, flags(0, 1, 4, 5, 6, 7, 8, 9), 2, CFG.free_space)
+    assert share.misplaced.tolist() == [False, True]
+    # A leaf counts for every segment with a return in it.
+    seg[0] = 1
+    assert judge_segments(leaf, seg, flags(0), 2, CFG.free_space).held.tolist() == [4, 7]
+
+
+# --- Motion check -----------------------------------------------------------------------
+
+
+def test_cell_passes_extension_matches_numpy() -> None:
+    rays = _room(20_000, seed=3)
+    rng = np.random.default_rng(4)
+    x = rng.uniform(-1.0, 1.0, (4000, 3))
+    x[:1500] = 0.1 * np.round(x[:1500], 1) + 0.6  # some dense cells
+    cfg = CFG.motion
+    off = CFG.voxels.grid_offset_m
+    cells = build_cells(x, rng.random(4000) < 0.9, cfg.cell_m, off)
+    assert np.all(cells.x >= np.repeat(cells.lo, np.diff(cells.start), axis=0) - 1e-9)
+    ray, cell = cell_passes(cells, rays, cfg, off)
+    ray_np, cell_np = cell_passes_numpy(cells, rays, cfg)
+    assert ray.shape[0] > 500
+    np.testing.assert_array_equal(ray, ray_np)
+    order = np.lexsort((cell, ray))
+    np.testing.assert_array_equal(cell[order], cell_np)
+
+
+def test_cell_passes_needs_a_near_return_and_a_far_end() -> None:
+    """Through the empty part of a cell, or ending just behind it, does not count."""
+    off, cfg = 0.0, CFG.motion
+    bar = np.array([[0.55, 0.05, 0.05]])
+    cells = build_cells(bar, np.ones(1, dtype=bool), cfg.cell_m, off)
+    u = np.tile([1.0, 0.0, 0.0], (4, 1))
+    o = np.array([[0.0, 0.05, 0.05], [0.0, 0.05, 0.065], [0.0, 0.05, 0.075], [0.0, 0.05, 0.05]])
+    r = np.array([1.0, 1.0, 1.0, 0.75])
+    for f in (
+        cell_passes(cells, Rays(o + r[:, None] * u, o, u, r), cfg, off),
+        cell_passes_numpy(cells, Rays(o + r[:, None] * u, o, u, r), cfg),
+    ):
+        assert f[0].tolist() == [0, 1]
+
+
+@pytest.mark.parametrize(
+    ("bins", "moving"),
+    [
+        ([(8, 0), (0, 9)], True),  # occupied, then empty
+        ([(8, 2), (0, 9)], True),  # h = 4 p still counts as occupied
+        ([(8, 0), (0, 7)], False),  # too few passes for an empty bin: mixed
+        ([(8, 0), (5, 5), (0, 9)], False),  # a third of the bins mixed
+        ([(8, 0), (5, 5), (0, 9), (0, 9), (0, 9)], True),  # a fifth mixed
+        ([(8, 0), (5, 5), (0, 9), (0, 9)], False),  # a quarter is not fewer than a quarter
+        ([(8, 0), (2, 2), (0, 9)], True),  # h + p < 5 is not classified
+        ([(8, 0), (9, 1)], False),  # never empty
+        ([(0, 9), (0, 9)], False),  # never occupied
+    ],
+)
+def test_motion_rule(bins: list[tuple[int, int]], moving: bool) -> None:
+    """Bin classes and rule of sec:motion-check, for the second of two cells."""
+    n = 10
+    hit = np.concatenate([np.full(h, n + b) for b, (h, _) in enumerate(bins)]).astype(np.int64)
+    through = np.concatenate([np.full(p, n + b) for b, (_, p) in enumerate(bins)]).astype(np.int64)
+    assert classify_cells(hit, through, 2, n, CFG.motion)[3].tolist() == [False, moving]
 
 
 # --- Inner solve ------------------------------------------------------------------------

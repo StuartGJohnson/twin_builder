@@ -89,6 +89,11 @@ class PlaneMap:
         returns whose variances are 1 / w_i."""
         return np.sqrt((self.n - 3.0) / self.weight)
 
+    @property
+    def pooled_rms(self) -> float:
+        """Pooled normalised RMS of the map, eq:pooled-rms: 1 if residuals are pure noise."""
+        return float(np.sqrt(self.cost.sum() / (self.n - 3).sum()))
+
 
 def normal_variance(
     normal: Float64[np.ndarray, "N 3"],

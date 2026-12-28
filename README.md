@@ -122,7 +122,9 @@ trajectory until it is:
 3. It repeats this with 2 m, 1 m and 0.5 m voxels.
 4. Every second round it looks for surfaces that other rays saw through. Those
    returns are labelled dynamic, or, if they come mostly from one trajectory
-   segment, that segment is reported for re-registration.
+   segment, that segment is withheld and reported as misplaced.
+5. At the end it checks the returns that fit no plane: a small cell that was full
+   for a while and empty at another time held a moving object.
 
 ```
 twinlidar plane-refinement <session_dir> [--plots <png_dir>]
@@ -131,26 +133,18 @@ twinlidar plane-refinement <session_dir> [--plots <png_dir>]
 ![Plane model, 60 s room](lidar/docs/images/plane_refinement/room_60s_planes.png)
 
 *Plane model of the 60 s synthetic room.* Each patch is a 10 cm piece of a planar
-voxel, coloured by its thickness over what sensor noise alone would give. Open
-wall and floor are at 1.0. The dark bands along the edges are voxels that hold two
-surfaces but still pass the spec's planarity test (`kappa` = 3).
+voxel, coloured by its thickness over what sensor noise alone would give. Open wall and floor are at 1.0;
+the darker patches sit at edges and corners.
 
 ![Trajectory error, 60 s room](lidar/docs/images/plane_refinement/room_60s_trajectory.png)
 
-*Trajectory error before and after.* Those two-surface voxels tilt the map slowly
-from round to round: the position error grows from 1.8 to 2.8 mm RMS, within the
-1 cm target but worse than the start.
-
-![Plane model with kappa 1.5](lidar/docs/images/plane_refinement/room_60s_kappa1.5_planes.png)
-
-![Trajectory error with kappa 1.5](lidar/docs/images/plane_refinement/room_60s_kappa1.5_trajectory.png)
-
-*The same with `kappa` = 1.5.* The edge voxels are split further, and the error
-falls to 1.2 mm and 0.023° RMS.
+*Trajectory error before and after.* The position error falls from 1.8 to 1.2 mm
+RMS and the rotation error from 0.068° to 0.023°.
 
 ![Labels with a moving box](lidar/docs/images/plane_refinement/moving_box_30s_labels.png)
 
-*Labels in a 30 s room where a box slides past the back wall.* The box's front
-face is labelled dynamic (right). The volume it sweeps ends in non-planar voxels
-(middle), which do not vote. Some edges of the fixed furniture are also labelled
+*Labels in a 30 s room where a box slides past the back wall.* About half of the
+box is labelled dynamic (right). The volume it sweeps ends in non-planar voxels
+(middle), where the motion check finds only a small part so far; 2% of the box
+is left as a surface. Some faces of the fixed furniture are also labelled
 dynamic.

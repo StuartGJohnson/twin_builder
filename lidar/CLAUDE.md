@@ -58,16 +58,16 @@ between stages and the trajectory file format.
 
 ## C++ extension (`cpp/` -> `twinlidar._core`)
 
-C++ is only for hot spots: the custom GTSAM factors and per-point inner loops.
+C++ is only for hot spots: per-point inner loops and summing normal equations.
 Write the NumPy reference version first; port to C++ only when profiling shows
 the need, and keep the Python version as the test oracle.
 
-- C++17, built by scikit-build-core against the GTSAM, Eigen and pybind11 of the
-  `twin` env. Warnings on (`-Wall -Wextra`), and warning-free.
-- The boundary is NumPy arrays in and out, never GTSAM objects (spec,
-  sec:language-split). Release the GIL in long-running calls.
-- Factors derive from `gtsam::NoiseModelFactorN`, use analytic Jacobians, and
-  each Jacobian has a test against `gtsam::numericalDerivative`.
+- C++17, built by scikit-build-core against the Eigen and pybind11 of the `twin`
+  env. The extension links Eigen, pybind11 and threads only, never GTSAM.
+  Warnings on (`-Wall -Wextra`), and warning-free.
+- The boundary is NumPy arrays in and out (spec, sec:language-split). Release
+  the GIL in long-running calls.
+- Analytic Jacobians are tested against finite differences from Python.
 - Use fixed-size Eigen types where sizes are known; no raw `new`/`delete`;
   `const` wherever possible.
 - Every `.cpp` file (other than the pybind11 module file) has a matching `.hpp`

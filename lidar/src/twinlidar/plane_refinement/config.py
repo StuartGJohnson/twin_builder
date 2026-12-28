@@ -35,8 +35,20 @@ class VotesConfig:
     max_through_fraction: float
     min_through: int
     every_rounds: int
-    bad_segment_share: float
-    bad_segment_flagged: float
+    misplaced_share: float
+    misplaced_flagged: float
+
+
+@dataclass(frozen=True)
+class MotionConfig:
+    cell_m: float
+    bin_s: float
+    near_m: float
+    beyond_m: float
+    min_count: int
+    occupied_ratio: float
+    empty_passes: int
+    max_mixed_fraction: float
 
 
 @dataclass(frozen=True)
@@ -51,6 +63,7 @@ class ScheduleConfig:
 class CalibrationConfig:
     enabled: bool
     min_excitation_rad2_s: float
+    end_margin_s: float
 
 
 @dataclass(frozen=True)
@@ -58,6 +71,7 @@ class PlaneRefinementConfig:
     voxels: VoxelsConfig
     association: AssociationConfig
     free_space: VotesConfig
+    motion: MotionConfig
     schedule: ScheduleConfig
     calibration: CalibrationConfig
 

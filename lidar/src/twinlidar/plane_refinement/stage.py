@@ -7,7 +7,7 @@ Reads ``<session>/ingest/``, the body mask of ``<session>/init/`` and
 * ``planes.parquet``: one row per planar voxel;
 * ``points.parquet``: one row per ingested point, in the same order: label, voxel plane
   and position in W;
-* ``meta.yaml`` (rounds, convergence, segments to send back) and ``provenance.yaml``.
+* ``meta.yaml`` (fit quality and rounds per size, misplaced segments) and ``provenance.yaml``.
 """
 
 from __future__ import annotations
@@ -104,6 +104,19 @@ def _write_tables(out: Path, res: RefinementResult) -> None:
     pq.write_table(pa.table(points), out / "points.parquet")
 
 
+def _size_summary(
+    res: RefinementResult, root_m: float, converged: bool
+) -> dict[str, float | int | bool]:
+    """Rounds and fit quality (eq:pooled-rms, at the last refit) of one root size."""
+    rounds = [r for r in res.rounds if r.root_m == root_m]
+    return {
+        "root_m": root_m,
+        "rounds": len(rounds),
+        "converged": converged,
+        "pooled_rms": rounds[-1].pooled_rms,
+    }
+
+
 def write_outputs(
     session_dir: Path,
     inp: RefinementInput,
@@ -134,19 +147,21 @@ def write_outputs(
     write_yaml(
         out / "meta.yaml",
         {
-            "converged": dict(
-                zip([f"{r:g} m" for r in cfg.voxels.root_m], res.converged, strict=True)
-            ),
+            "sizes": [
+                _size_summary(res, root_m, ok)
+                for root_m, ok in zip(cfg.voxels.root_m, res.converged, strict=True)
+            ],
             "planes": pm.n_leaves,
+            "pooled_rms": pm.pooled_rms,
             "thickness_median_m": float(np.median(pm.rms)),
-            "thickness_over_expected_median": float(np.median(pm.rms / pm.expected_rms)),
             "labels": {
                 name: int(np.count_nonzero(res.label == i)) for i, name in enumerate(LABELS)
             },
             "misplaced_segments": [
-                {"segment": j, "share": share, "own_planes": own, "own_flagged": fl}
-                for j, (share, own, fl) in sorted(res.misplaced_verdict.items())
+                {"segment": j, "share": share, "planes": held, "flagged_planes": fl}
+                for j, (share, held, fl) in sorted(res.misplaced_verdict.items())
             ],
+            "motion_check": {"cells": res.motion.cells, "moving_cells": res.motion.moving_cells},
             "calibration": {
                 "excitation_rad2_s": res.excitation_rad2_s,
                 "free": any(r.calibrated for r in res.rounds),

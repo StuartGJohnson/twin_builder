@@ -26,7 +26,7 @@ class Votes:
 
     Attributes:
         through: illegal crossings, shape (V,).
-        hit: returns in the leaf, shape (V,).
+        hit: returns of the ray subsample in the leaf, shape (V,).
         flagged: f_v and through_v above the thresholds, shape (V,).
     """
 
@@ -139,26 +139,33 @@ def free_space_votes(
             noise.sigma_r_m,
             noise.sigma_perp_rad,
         )
-    f = through / np.maximum(through + pmap.n, 1)
+    leaf = pmap.leaf[ray_index]
+    hit = np.bincount(leaf[leaf >= 0], minlength=pmap.n_leaves).astype(np.int64)
+    f = through / np.maximum(through + hit, 1)
     flagged = (f > cfg.max_through_fraction) & (through >= cfg.min_through)
-    return Votes(through, pmap.n, flagged)
+    return Votes(through, hit, flagged)
 
 
 @dataclass(frozen=True)
 class SegmentVerdict:
-    """What the flagged leaves say about each segment (sec:fs-votes).
+    """What the flagged leaves say about each segment (sec:fs-votes, Misplaced segments).
 
     Attributes:
-        share: segment's share of all returns in flagged leaves, shape (J,).
-        own: leaves in which the segment holds more than half of the returns, shape (J,).
-        own_flagged: how many of those are flagged, shape (J,).
-        bad: segments to send back to Chapter 6, shape (J,).
+        share: q_S, the segment's share of all returns in flagged leaves, shape (J,).
+        held: leaves that hold any of the segment's returns, shape (J,).
+        held_flagged: how many of those are flagged, shape (J,).
+        misplaced: q_S and g_S above their limits, shape (J,).
     """
 
     share: Float64[np.ndarray, " J"]
-    own: Int64[np.ndarray, " J"]
-    own_flagged: Int64[np.ndarray, " J"]
-    bad: Bool[np.ndarray, " J"]
+    held: Int64[np.ndarray, " J"]
+    held_flagged: Int64[np.ndarray, " J"]
+    misplaced: Bool[np.ndarray, " J"]
+
+    @property
+    def flagged_fraction(self) -> Float64[np.ndarray, " J"]:
+        """g_S, the flagged fraction of the leaves holding the segment's returns."""
+        return self.held_flagged / np.maximum(self.held, 1)
 
 
 def judge_segments(
@@ -170,25 +177,20 @@ def judge_segments(
 ) -> SegmentVerdict:
     """Split the leaves' returns by segment and find misplaced segments (sec:fs-votes).
 
-    A segment is bad when it contributes most of the flagged leaves' returns across the map
-    and more than half of its own leaves are flagged.
-
     Args:
         leaf: leaf of each return (-1: none).
         segment_of: segment of each return (-1: none).
         flagged: flagged leaves.
         n_segments: J.
-        cfg: thresholds.
+        cfg: limits.
     """
     v = int(flagged.shape[0])
     on = (leaf >= 0) & (segment_of >= 0)
     count = np.bincount(leaf[on] * n_segments + segment_of[on], minlength=v * n_segments)
     count = count.reshape(v, n_segments)
-    total = count.sum(axis=1)
     in_flagged = count[flagged].sum(axis=0)
     share = in_flagged / max(int(in_flagged.sum()), 1)
-    owner = 2 * count > total[:, None]
-    own = owner.sum(axis=0)
-    own_flagged = owner[flagged].sum(axis=0)
-    bad = (share > cfg.bad_segment_share) & (own_flagged > cfg.bad_segment_flagged * own)
-    return SegmentVerdict(share, own, own_flagged, bad)
+    held = np.count_nonzero(count, axis=0).astype(np.int64)
+    held_flagged = np.count_nonzero(count[flagged], axis=0).astype(np.int64)
+    misplaced = (share > cfg.misplaced_share) & (held_flagged > cfg.misplaced_flagged * held)
+    return SegmentVerdict(share, held, held_flagged, misplaced)

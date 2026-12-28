@@ -231,7 +231,7 @@ def plot_thickness(path: Path, before: PlaneMap, after: PlaneMap, res: Refinemen
             histtype="step",
             color=colour,
             lw=1.8,
-            label=f"{name}: median {np.median(q):.3f}, {m.n_leaves} voxels",
+            label=f"{name}: pooled RMS {m.pooled_rms:.3f}, {m.n_leaves} voxels",
         )
     ax.axvline(1.0, color=MUTED, lw=0.8, ls=":")
     _style(ax, "Voxel thickness (last bin: 2 and more)", "thickness / expected", "voxels")

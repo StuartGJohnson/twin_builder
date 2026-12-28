@@ -7,12 +7,12 @@ voxels:                 # sec:adaptive-voxels, eq:planarity
   root_m: [2.0, 1.0, 0.5]       # [S] s_0 schedule, coarse to fine
   subdivisions: 3               # [S] minimum voxel s_0 / 8
   min_points: 20                # [S] n_v
-  kappa: 3.0                    # [S] sqrt(lambda_0 / W) < kappa * mean sigma_n
+  kappa: 1.5                    # [A] sqrt(lambda_0 / W) < kappa * mean sigma_n
   min_extent_fraction: 0.1      # [S] lambda_1 / W > (fraction * s_v)^2
-  # [I] grid origin (m, every axis). The spec does not place the grid. A plane lying on
-  # a voxel face is split between two voxels and each half looks too thin; this offset
-  # keeps planes at multiples of 0.5 m (the synthetic rooms) 3 cm off every face.
-  grid_offset_m: 0.28125
+  # Grid origin (m, every axis). A plane lying on a voxel face is split between two voxels
+  # and each half looks too thin; this offset keeps planes at multiples of 0.5 m (the
+  # synthetic rooms) 3 cm off every face.
+  grid_offset_m: 0.28125        # [S]
 
 association:            # sec:evm-cost, sec:grouping, Association and gating
   gate_sigma: 3.0               # [S] |e_vi| > 3 sigma_n: outlier
@@ -28,8 +28,18 @@ free_space:             # sec:fs-votes
   max_through_fraction: 0.1     # [A] f_v above this ...
   min_through: 20               # [S] ... and at least this many crossings: flagged
   every_rounds: 2               # [S] votes every second outer round
-  bad_segment_share: 0.5        # [S] a segment holds more than this share of flagged returns ...
-  bad_segment_flagged: 0.5      # [S] ... and more than this fraction of its own voxels is flagged
+  misplaced_share: 0.25         # [A] q_S: a segment's share of all returns in flagged voxels ...
+  misplaced_flagged: 0.25       # [A] ... and g_S: flagged fraction of the voxels it has returns in
+
+motion:                 # sec:motion-check, all [A] starting values
+  cell_m: 0.1                   # cells, on the voxel map's grid offset
+  bin_s: 0.5                    # tau
+  near_m: 0.02                  # rho: a pass comes this close to a non-planar return of the cell
+  beyond_m: 0.2                 # and ends at least this far behind the cell
+  min_count: 5                  # h + p for a bin to be classified
+  occupied_ratio: 4.0           # occupied: h >= ratio * p
+  empty_passes: 8               # empty: h = 0 and p >= this
+  max_mixed_fraction: 0.25      # moving: mixed bins below this fraction of the classified ones
 
 schedule:               # sec:plane-refinement-schedule
   lm_iterations: 3              # [S] inner solve
@@ -39,7 +49,6 @@ schedule:               # sec:plane-refinement-schedule
 
 calibration:            # sec:plane-refinement-schedule, step 4
   enabled: true                 # free E and D at the finest size if excitation allows
-  # [I] the spec gives no threshold: smallest eigenvalue of the integral of w w^T over
-  # the session (rad^2/s; the sum over samples times the sample interval). On synthetic
-  # walks with 0.4 to 1.0, a 4 ms offset is recovered to within 0.1 ms and E to 0.05 deg.
-  min_excitation_rad2_s: 0.3
+  # Smallest eigenvalue of the integral of w w^T dt over the session (rad^2/s).
+  min_excitation_rad2_s: 0.3    # [S]
+  end_margin_s: 0.025           # [S] returns this close to the trajectory's ends are left out

@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "twinlidar/motion.hpp"
 #include "twinlidar/point_plane.hpp"
 #include "twinlidar/spline.hpp"
 #include "twinlidar/voxels.hpp"
@@ -176,6 +177,34 @@ Int64s through_counts(double root_m, double grid_offset_m, const Doubles& lo, co
   return out;
 }
 
+py::tuple cell_passes(const Int64s& key, const Int64s& start, const Doubles& x, const Doubles& o,
+                      const Doubles& u, const Doubles& r, double cell_m, double grid_offset_m,
+                      double near_m, double beyond_m) {
+  require(key.ndim() == 1 && start.ndim() == 1 && start.shape(0) == key.shape(0) + 1,
+          "start must have one entry more than key");
+  require(x.ndim() == 2 && start.at(key.shape(0)) == x.shape(0), "start must end at len(x)");
+  require(r.ndim() == 1 && cell_m > 0.0, "r must have shape (R,) and cell_m be positive");
+  const py::ssize_t n = r.shape(0);
+  const twinlidar::MotionCells cells{
+      key.shape(0), key.data(), start.data(), rows3(x, x.shape(0), "x"), cell_m, grid_offset_m};
+  const auto mo = rows3(o, n, "o");
+  const auto mu = rows3(u, n, "u");
+  const double* range = r.data();
+  std::vector<twinlidar::CellPass> passes;
+  {
+    const py::gil_scoped_release release;
+    passes = twinlidar::cell_passes(cells, mo, mu, range, near_m, beyond_m);
+  }
+  const auto h = static_cast<py::ssize_t>(passes.size());
+  Int64s ray(h);
+  Int64s cell(h);
+  for (py::ssize_t i = 0; i < h; ++i) {
+    ray.mutable_at(i) = passes[static_cast<std::size_t>(i)].ray;
+    cell.mutable_at(i) = passes[static_cast<std::size_t>(i)].cell;
+  }
+  return py::make_tuple(ray, cell);
+}
+
 }  // namespace
 
 PYBIND11_MODULE(_core, m) {
@@ -195,4 +224,7 @@ PYBIND11_MODULE(_core, m) {
         "centre"_a, "normal"_a, "support"_a, "o"_a, "u"_a, "r"_a, "subcell_m"_a, "margin_floor_m"_a,
         "sigma_r_m"_a, "sigma_perp_rad"_a,
         "See twinlidar.plane_refinement.freespace.free_space_votes: crossings per leaf.");
+  m.def("cell_passes", &cell_passes, "key"_a, "start"_a, "x"_a, "o"_a, "u"_a, "r"_a, "cell_m"_a,
+        "grid_offset_m"_a, "near_m"_a, "beyond_m"_a,
+        "See twinlidar.plane_refinement.motion.cell_passes: (ray, cell).");
 }
