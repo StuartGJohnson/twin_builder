@@ -121,6 +121,49 @@ def _consistency(args: argparse.Namespace) -> int:
     return 0
 
 
+def _plane_refinement(args: argparse.Namespace) -> int:
+    from twinlidar.plane_refinement.config import load_plane_refinement_config
+    from twinlidar.plane_refinement.refine import LABELS, RoundRecord
+    from twinlidar.plane_refinement.stage import default_noise, run_plane_refinement_stage
+    from twinlidar.trajectory import load_trajectory_config
+
+    def report(r: RoundRecord) -> None:
+        print(
+            f"  s0 {r.root_m:g} m round {r.round}: planes {r.leaves}, pooled RMS "
+            f"{r.pooled_rms:.4f}, largest update {r.update_m * 1e3:.2f} mm {r.update_deg:.4f} deg",
+            flush=True,
+        )
+
+    cfg = load_plane_refinement_config(args.config)
+    inp, res = run_plane_refinement_stage(
+        args.session_dir, cfg, load_trajectory_config(args.trajectory_config), report
+    )
+    print(f"plane-refinement -> {args.session_dir / 'plane_refinement'}")
+    pm = res.pmap
+    print(
+        f"  planes {pm.n_leaves}, median thickness {np.median(pm.rms) * 1e3:.2f} mm, "
+        f"pooled RMS {pm.pooled_rms:.4f} of the noise"
+    )
+    counts = np.bincount(res.label, minlength=len(LABELS)).tolist()
+    print("  returns: " + ", ".join(f"{k} {n}" for k, n in zip(LABELS, counts, strict=True)))
+    if not all(res.converged):
+        print("  warning: stopped at the round limit before converging", file=sys.stderr)
+    for j in np.flatnonzero(res.misplaced).tolist():
+        print(
+            f"  warning: segment {j} is misplaced: re-run consistency with it untrusted",
+            file=sys.stderr,
+        )
+    if args.plots is not None:
+        from twinlidar.plane_refinement.plots import write_plots
+
+        truth = args.session_dir / "truth" / "trajectory.npz"
+        for p in write_plots(
+            args.plots, inp, res, cfg, default_noise(), truth if truth.is_file() else None
+        ):
+            print(f"  plot {p}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Entry point of the ``twinlidar`` command."""
     parser = argparse.ArgumentParser(prog="twinlidar")
@@ -169,6 +212,11 @@ def main(argv: list[str] | None = None) -> int:
     p_con.add_argument("session_dir", type=Path)
     p_con.add_argument("--config", type=Path, default=None, help="consistency config override")
     p_con.add_argument("--trajectory-config", type=Path, default=None)
+    p_ref = sub.add_parser("plane-refinement", help="plane bundle adjustment (spec Chapter 7)")
+    p_ref.add_argument("session_dir", type=Path)
+    p_ref.add_argument("--config", type=Path, default=None, help="plane refinement config override")
+    p_ref.add_argument("--trajectory-config", type=Path, default=None)
+    p_ref.add_argument("--plots", type=Path, default=None, help="directory for figures (optional)")
     args = parser.parse_args(argv)
 
     if not args.skip_env_check:
@@ -185,6 +233,8 @@ def main(argv: list[str] | None = None) -> int:
         return _init(args)
     if args.stage == "consistency":
         return _consistency(args)
+    if args.stage == "plane-refinement":
+        return _plane_refinement(args)
     parser.error(f"unknown stage {args.stage}")
     return 2
 

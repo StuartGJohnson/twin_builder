@@ -10,6 +10,7 @@ for importing it.
 from __future__ import annotations
 
 import importlib
+import os
 from typing import Any
 
 
@@ -38,6 +39,11 @@ def sparse() -> Any:  # Any: SciPy ships no type information for pyright
     return importlib.import_module("scipy.sparse")
 
 
+def sparse_linalg() -> Any:  # Any: SciPy ships no type information for pyright
+    """The ``scipy.sparse.linalg`` module."""
+    return importlib.import_module("scipy.sparse.linalg")
+
+
 def linalg() -> Any:  # Any: SciPy ships no type information for pyright
     """The ``scipy.linalg`` module."""
     return importlib.import_module("scipy.linalg")
@@ -58,6 +64,19 @@ def yaml_safe() -> Any:  # Any: ruamel.yaml's load/dump are untyped
     from ruamel.yaml import YAML
 
     return YAML(typ="safe")
+
+
+def core() -> Any:  # Any: the compiled extension ships no type stubs
+    """The C++ extension ``twinlidar._core`` (sec:language-split), or None if it is not built.
+
+    Callers fall back to their NumPy reference. ``TWINLIDAR_NO_CORE=1`` forces the fallback.
+    """
+    if os.environ.get("TWINLIDAR_NO_CORE") == "1":
+        return None
+    try:
+        return importlib.import_module("twinlidar._core")
+    except ModuleNotFoundError:
+        return None
 
 
 def small_gicp() -> Any:  # Any: small_gicp's compiled module ships no type stubs
