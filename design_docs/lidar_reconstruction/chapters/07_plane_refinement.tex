@@ -191,15 +191,29 @@ segment $S$, let $g_S$ be the fraction of flagged voxels among the voxels in whi
 $S$ holds most of the returns, and $q_S$ its share of all returns in flagged voxels.
 (Counting every voxel that holds any of its returns dilutes $g_S$ with voxels that
 other segments dominate.) $S$ is
-\emph{misplaced} when $g_S>0.25$ and $q_S>0.25$. Its returns are labelled
-\texttt{misplaced\_segment}, withheld from the rest of the solve and from every later
-stage, and the segment is listed in \texttt{plane\_refinement/meta.yaml}. Returns of
+\emph{misplaced} when $g_S>0.25$ and $q_S>0.4$.
+
+Every segment is judged afresh at each vote. A misplaced segment is withheld from the
+solve until the next vote: its returns are still placed and still take part in the
+vote, but they support no plane and no residual. A segment that passes the next vote
+rejoins the solve. Withholding for good at the first vote is wrong because that vote
+runs before any solve, so ordinary start error looks like ghosts: from a degraded
+start (2\,cm), two healthy segments holding 13\% of the returns were lost for good,
+and shape rotation error stayed at $0.044^\circ$ instead of about $0.014^\circ$.
+
+The verdict of the last vote at the finest size is final. Segments misplaced there
+have their returns labelled \texttt{misplaced\_segment}, are withheld from every
+later stage, and are listed in \texttt{plane\_refinement/meta.yaml}. Returns of
 other flagged voxels are labelled \texttt{dynamic} and excluded.
 \Cref{ch:consistency} is not re-run automatically in v1: the operator re-runs it with
 the listed segments marked untrusted (so they take the global search of
 \cref{sec:hypotheses}), then re-runs plane refinement.
-\assume{Healthy synthetic segments had no flagged voxels, and the limits of 0.25
-let two or three ghosts in one session all be caught; other values are untested.}
+\assume{On the synthetic ghost scenes the ghost had $q_S$ 0.87--0.89 and $g_S$
+0.36--0.41. Healthy segments are not free of flags when a moving object is present:
+with the box, a healthy segment that owns few voxels reached $g_S=1.0$ and
+$q_S=0.248$, so $g_S$ alone cannot separate them and $q_S$ carries the decision.
+$q_S>0.4$ leaves margin on both sides but catches two simultaneous ghosts only if
+each holds more than 40\% of the flagged returns; to be tuned on real data.}
 \open{Feed misplaced segments back to \cref{ch:consistency} automatically.}
 
 \section{Moving objects: known limitation}
@@ -286,7 +300,7 @@ Later stages use \texttt{planar} and \texttt{non\_planar} returns only.
 Levenberg--Marquardt loop with sparse LU.\\[2pt]
 \textbf{Parameters:} $s_0$ schedule $\{2,1,0.5\}$\,m; 3 subdivisions; grid offset
 0.28125\,m; planarity (\cref{eq:planarity}, $\kappa=1.5$); $n_\text{max}=20$; gate
-$3\sigma$; free-space thresholds 0.3 and 20; misplaced-segment limits 0.25 and 0.25;
+$3\sigma$; free-space thresholds 0.3 and 20; misplaced-segment limits $g_S>0.25$, $q_S>0.4$, judged at every vote;
 stopping 1\,mm, $0.01^\circ$, 10 rounds; excitation
 0.3\,rad$^2$/s for \texttt{D}; \texttt{E} fixed by default; end margin 25\,ms.\\[2pt]
 \textbf{Tests:}
@@ -303,7 +317,8 @@ stopping 1\,mm, $0.01^\circ$, 10 rounds; excitation
   \item the same from a degraded start: the \cref{ch:consistency} trajectory plus a
         smooth seeded error of 2\,cm and $0.2^\circ$ RMS that is zero at the knots
         fixed by the gauge (\cref{sec:static-start}), since no data can correct an
-        error there;
+        error there; run with and without the moving box, and no healthy segment is
+        labelled misplaced at the end;
   \item a ghost segment injected after consistency is labelled misplaced and listed in
         \texttt{meta.yaml}, and no healthy segment is, also with the moving box in the
         same scene;
