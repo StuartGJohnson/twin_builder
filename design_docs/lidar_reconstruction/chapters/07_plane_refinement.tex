@@ -181,13 +181,16 @@ $f_v$ does not depend on range or point density:
   \text{hit}_v=\#\{\text{subsampled returns in }v\},\\
   f_v=\frac{\text{through}_v}{\text{through}_v+\text{hit}_v}.
 \end{gather}
-A voxel with $f_v>0.1$ and $\text{through}_v\ge 20$ is \emph{flagged}.
-\assume{A 10\% through-ray fraction separates ghosts and moving objects from thin or
-partly transparent static structure; to be tuned.}
+A voxel with $f_v>0.3$ and $\text{through}_v\ge 20$ is \emph{flagged}.
+\assume{A 30\% through-ray fraction separates ghosts and moving objects from thin or
+partly transparent static structure. With hits counted from the ray subsample, 10\%
+did not find the synthetic ghost and 30\% did; to be tuned on real data.}
 
 \paragraph{Misplaced segments.} Flagged voxels' returns are split by segment. For
-segment $S$, let $g_S$ be the fraction of the voxels holding its returns that are
-flagged, and $q_S$ its share of all returns in flagged voxels. $S$ is
+segment $S$, let $g_S$ be the fraction of flagged voxels among the voxels in which
+$S$ holds most of the returns, and $q_S$ its share of all returns in flagged voxels.
+(Counting every voxel that holds any of its returns dilutes $g_S$ with voxels that
+other segments dominate.) $S$ is
 \emph{misplaced} when $g_S>0.25$ and $q_S>0.25$. Its returns are labelled
 \texttt{misplaced\_segment}, withheld from the rest of the solve and from every later
 stage, and the segment is listed in \texttt{plane\_refinement/meta.yaml}. Returns of
@@ -195,10 +198,8 @@ other flagged voxels are labelled \texttt{dynamic} and excluded.
 \Cref{ch:consistency} is not re-run automatically in v1: the operator re-runs it with
 the listed segments marked untrusted (so they take the global search of
 \cref{sec:hypotheses}), then re-runs plane refinement.
-\assume{On the synthetic ghost scene the ghost segment had $g_S=0.66$ at $\kappa=3$
-and 0.52 at $\kappa=1.5$ ($q_S$ 0.67 and 0.56), and healthy segments had no flagged
-voxels. The limits of 0.25 leave margin on both sides and let two or three ghosts in
-one session all be caught; other values are untested.}
+\assume{Healthy synthetic segments had no flagged voxels, and the limits of 0.25
+let two or three ghosts in one session all be caught; other values are untested.}
 \open{Feed misplaced segments back to \cref{ch:consistency} automatically.}
 
 \section{Moving objects: known limitation}
@@ -285,17 +286,24 @@ Later stages use \texttt{planar} and \texttt{non\_planar} returns only.
 Levenberg--Marquardt loop with sparse LU.\\[2pt]
 \textbf{Parameters:} $s_0$ schedule $\{2,1,0.5\}$\,m; 3 subdivisions; grid offset
 0.28125\,m; planarity (\cref{eq:planarity}, $\kappa=1.5$); $n_\text{max}=20$; gate
-$3\sigma$; free-space thresholds 0.1 and 20; misplaced-segment limits 0.25 and 0.25;
+$3\sigma$; free-space thresholds 0.3 and 20; misplaced-segment limits 0.25 and 0.25;
 stopping 1\,mm, $0.01^\circ$, 10 rounds; excitation
 0.3\,rad$^2$/s for \texttt{D}; \texttt{E} fixed by default; end margin 25\,ms.\\[2pt]
 \textbf{Tests:}
 \begin{itemize}
   \item \cref{eq:evm-gradient} matches finite differences of \cref{eq:evm};
-  \item synthetic room from the initialiser: $\varrho$ (\cref{eq:pooled-rms}) of the
-        final map within $[0.9,1.1]$, trajectory error below 1\,cm, and position and
-        rotation RMS errors no larger than those of the input trajectory;
+  \item synthetic room, started from the initialiser and from the
+        \cref{ch:consistency} trajectory: $\varrho$ (\cref{eq:pooled-rms}) of the
+        final map within $[0.9,1.1]$; trajectory error below 1\,cm; position RMS and
+        shape rotation RMS (\cref{sec:eval-gt}) no larger than those of the input
+        trajectory; map tilt below $0.2^\circ$. Tilt is tested on its own because
+        returns from a room cannot reveal a constant tilt of the whole map: it is set
+        by gravity and the accelerometer calibration, and from the initialiser it grew
+        slightly (by up to $0.013^\circ$) while the rest of the rotation error shrank;
   \item the same from a degraded start: the \cref{ch:consistency} trajectory plus a
-        smooth seeded error of 2\,cm and $0.2^\circ$ RMS;
+        smooth seeded error of 2\,cm and $0.2^\circ$ RMS that is zero at the knots
+        fixed by the gauge (\cref{sec:static-start}), since no data can correct an
+        error there;
   \item a ghost segment injected after consistency is labelled misplaced and listed in
         \texttt{meta.yaml}, and no healthy segment is, also with the moving box in the
         same scene;

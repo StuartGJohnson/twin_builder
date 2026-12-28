@@ -23,9 +23,14 @@ metrics.
 \end{description}
 
 \section{Metrics with ground truth (synthetic)}
+\label{sec:eval-gt}
 \begin{description}[style=nextline]
   \item[Trajectory] Absolute trajectory error after alignment over the 4 gauge
-        degrees of freedom, and relative pose error over 1\,s.
+        degrees of freedom, and relative pose error over 1\,s. The rotation error is
+        also split into \emph{map tilt}, the roll and pitch angle of the best-fit
+        constant rotation between the aligned and true trajectories, and \emph{shape
+        rotation error}, the RMS rotation error left after removing that constant
+        rotation.
   \item[Geometry] Accuracy (mean distance from reconstructed to true surface),
         completeness (mean distance from true to reconstructed), Chamfer distance
         (their mean), F-score at 2 and 5\,cm, and normal consistency.
