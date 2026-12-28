@@ -6,7 +6,9 @@
   thickness over the thickness the noise model predicts (1 = pure sensor noise);
 * ``thickness.png``: distribution of that ratio before and after, and the largest knot
   update of every outer round;
-* ``labels.png``: returns from above by label.
+* ``labels.png``: returns from above by label;
+* ``reconstruction.png``: what the stage passes on to meshing (Chapter 10), the planes and
+  the non-planar returns, with truth also the planes' distance from the true surface.
 """
 
 from __future__ import annotations
@@ -15,8 +17,9 @@ from pathlib import Path
 from typing import Any, cast
 
 import numpy as np
-from jaxtyping import Float64, Int64
+from jaxtyping import Bool, Float64, Int64
 
+from twinlidar import _libs
 from twinlidar.conventions import so3_exp, so3_log
 from twinlidar.plane_refinement.config import PlaneRefinementConfig
 from twinlidar.plane_refinement.freespace import support_cells
@@ -297,6 +300,123 @@ def plot_labels(path: Path, res: RefinementResult, max_points: int = 150_000) ->
     return _save(fig, path)
 
 
+def _true_surface(
+    points_file: Path,
+) -> tuple[Float64[np.ndarray, "N 3"], Bool[np.ndarray, " N"]]:
+    """True point (m, W) of every return, and whether its surface stands still."""
+    names = ["x_world", "y_world", "z_world", "label"]
+    table = _libs.parquet().read_table(points_file, columns=names)
+    xyz = np.stack([np.asarray(table[c].to_numpy(), dtype=np.float64) for c in names[:3]], axis=1)
+    return xyz, np.asarray(table["label"].to_numpy() == 0, dtype=bool)
+
+
+def surface_error(
+    res: RefinementResult,
+    truth: Spline,
+    x_true: Float64[np.ndarray, "N 3"],
+    still: Bool[np.ndarray, " N"],
+) -> Float64[np.ndarray, " V"]:
+    """Distance (m) of every plane from the true surface behind it.
+
+    The mean over the plane's inliers of n^T (x_true - c), with the truth moved by the yaw
+    and shift of :func:`trajectory_error`. NaN for planes with under 20 inliers on still
+    surfaces.
+
+    Args:
+        res: the refinement.
+        truth: true trajectory.
+        x_true: noise-free point of every ingested return (m, true W).
+        still: returns of surfaces that do not move, shape (N,).
+    """
+    sp = res.state.spline
+    t = np.arange(
+        max(sp.t_start_ns, truth.t_start_ns),
+        min(sp.t_end_ns, truth.t_end_ns),
+        20_000_000,
+        dtype=np.int64,
+    )
+    _, _, moved = trajectory_error(sp, truth, t)
+    rz = moved.r[0] @ truth.r[0].T
+    shift = moved.p[0] - rz @ truth.p[0]
+    use = (res.label[res.index] == PLANAR) & still[res.index]
+    v = res.pmap.leaf[use]
+    d = x_true[res.index[use]] @ rz.T + shift - res.pmap.centre[v]
+    n = np.bincount(v, minlength=res.pmap.n_leaves)
+    off = np.bincount(
+        v, weights=np.einsum("ni,ni->n", d, res.pmap.normal[v]), minlength=res.pmap.n_leaves
+    )
+    return np.where(n >= 20, np.abs(off) / np.maximum(n, 1), np.nan)
+
+
+def plot_reconstruction(
+    path: Path,
+    res: RefinementResult,
+    cell_m: float,
+    error: Float64[np.ndarray, " V"] | None,
+    max_points: int = 60_000,
+) -> Path:
+    """Planes (grey) and non-planar returns (orange), in perspective and from above, without
+    the ceiling; ``error`` is :func:`surface_error` (m), averaged over the area of all planes."""
+    from matplotlib.collections import PolyCollection
+    from mpl_toolkits.mplot3d.art3d import Poly3DCollection  # pyright: ignore[reportMissingTypeStubs]
+
+    pmap, traj = res.pmap, res.state.spline
+    quads, v = _patches(pmap, res.rays.x, cell_m)
+    on_area = None
+    if error is not None:
+        on_area = error[v]  # one value per patch, and every patch has the same area
+        on_area = on_area[np.isfinite(on_area)]
+    p = evaluate(traj, np.arange(traj.t_start_ns, traj.t_end_ns, 50_000_000, dtype=np.int64)).p
+    ceiling = (np.abs(pmap.normal[:, 2]) > 0.9) & (pmap.centre[:, 2] > p[:, 2].max())
+    top = float(pmap.centre[ceiling, 2].min()) - 0.15 if ceiling.any() else np.inf
+    keep = ~ceiling[v]
+    quads, v = quads[keep], v[keep]
+    x = res.rays.x[res.label[res.index] == NON_PLANAR]
+    x = x[x[:, 2] < top]
+    shown = x[
+        np.random.default_rng(0).choice(x.shape[0], min(max_points, x.shape[0]), replace=False)
+    ]
+    light = 0.62 + 0.3 * np.abs(pmap.normal[v] @ np.array([0.37, 0.56, 0.74]))
+    face = np.repeat(light[:, None], 3, axis=1)
+
+    fig = _figure((14.0, 6.2))
+    ax = fig.add_subplot(1, 2, 1, projection="3d", computed_zorder=False)
+    ax.add_collection3d(Poly3DCollection(quads, facecolors=face, edgecolors="none", zorder=1))
+    ax.scatter(
+        shown[:, 0], shown[:, 1], shown[:, 2], s=0.6, color=FLAGGED, lw=0, alpha=0.6, zorder=2
+    )
+    lo, hi = quads.min(axis=(0, 1)), quads.max(axis=(0, 1))
+    ax.set_xlim(lo[0], hi[0])
+    ax.set_ylim(lo[1], hi[1])
+    ax.set_zlim(lo[2], hi[2])
+    ax.set_box_aspect(np.maximum(hi - lo, 0.1))
+    ax.view_init(elev=48, azim=-60)
+    ax.tick_params(labelsize=7, colors=MUTED)
+    ax.set_title(
+        "Planes (grey) and non-planar returns (orange), ceiling hidden", fontsize=10, color=INK
+    )
+
+    ax2 = fig.add_subplot(1, 2, 2)
+    order = np.argsort(quads[:, :, 2].mean(axis=1), kind="stable")
+    ax2.add_collection(
+        PolyCollection(
+            list(quads[order][:, :, :2]), facecolors=face[order], edgecolors=face[order], lw=0.8
+        )
+    )
+    ax2.scatter(shown[:, 0], shown[:, 1], s=0.8, color=FLAGGED, lw=0, alpha=0.6, rasterized=True)
+    ax2.set_xlim(lo[0] - 0.1, hi[0] + 0.1)
+    ax2.set_ylim(lo[1] - 0.1, hi[1] + 0.1)
+    ax2.set_aspect("equal")
+    title = "From above"
+    if on_area is not None:
+        title += (
+            f". Planes to true surface: {np.sqrt(np.mean(on_area**2)) * 1e3:.2f} mm RMS by area, "
+            f"95% within {np.percentile(on_area, 95) * 1e3:.2f} mm"
+        )
+    _style(ax2, title, "x (m)", "y (m)")
+    return _save(fig, path)
+
+
 def write_plots(
     out_dir: Path,
     inp: RefinementInput,
@@ -306,7 +426,7 @@ def write_plots(
     truth_file: Path | None = None,
 ) -> list[Path]:
     """Write all figures to ``out_dir``; ``truth_file`` is a synthetic session's
-    ``truth/trajectory.npz``."""
+    ``truth/trajectory.npz``, with ``points.parquet`` beside it."""
     out_dir.mkdir(parents=True, exist_ok=True)
     truth = load_trajectory(truth_file).spline if truth_file is not None else None
     start = initial_state(inp.initial)
@@ -318,6 +438,10 @@ def write_plots(
         start.delta_lb_s,
     )
     before = build_leaves(rays0, res.pmap.leaf >= 0, cfg.voxels.root_m[-1], cfg.voxels, noise)
+    error = None
+    if truth is not None and truth_file is not None:
+        x_true, still = _true_surface(truth_file.parent / "points.parquet")
+        error = surface_error(res, truth, x_true, still)
     return [
         plot_trajectory(out_dir / "trajectory.png", start.spline, res.state.spline, truth),
         plot_planes(
@@ -325,4 +449,5 @@ def write_plots(
         ),
         plot_thickness(out_dir / "thickness.png", before, res.pmap, res),
         plot_labels(out_dir / "labels.png", res),
+        plot_reconstruction(out_dir / "reconstruction.png", res, cfg.free_space.subcell_m, error),
     ]

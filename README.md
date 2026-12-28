@@ -130,21 +130,62 @@ trajectory until it is:
 twinlidar plane-refinement <session_dir> [--plots <png_dir>]
 ```
 
+With `--plots` it draws the trajectory, the plane model, the reconstruction
+(planes plus the returns that fit no plane, which is what meshing receives) and
+the labels. The examples below ran the whole pipeline on synthetic rooms, from
+the initial trajectory through global consistency.
+
+| | 60 s room | 30 s room | 30 s room, moving box |
+|---|---|---|---|
+| Position error, before → after (RMS) | 1.84 → 1.23 mm | 2.04 → 2.34 mm | 2.31 → 2.64 mm |
+| Rotation error, before → after (RMS) | 0.068 → 0.023° | 0.067 → 0.030° | 0.067 → 0.043° |
+| Residuals over sensor noise (pooled RMS) | 1.004 | 1.004 | 1.021 |
+| Planes to the true surface (RMS by area) | 2.47 mm | 3.27 mm | 3.06 mm |
+
+In both 30 s rooms the position error grows by 0.3 mm, so the box is not the
+cause. Refinement also adjusts the lidar's mounting pose and clock offset, and a
+short recording constrains those less well.
+
+#### 60 s room
+
 ![Plane model, 60 s room](lidar/docs/images/plane_refinement/room_60s_planes.png)
 
-*Plane model of the 60 s synthetic room.* Each patch is a 10 cm piece of a planar
-voxel, coloured by its thickness over what sensor noise alone would give. Open wall and floor are at 1.0;
-the darker patches sit at edges and corners.
+*Plane model.* Each patch is a 10 cm piece of a planar voxel, coloured by its
+thickness over what sensor noise alone would give. Open wall and floor are at
+1.0; the darker patches sit at edges and corners.
 
 ![Trajectory error, 60 s room](lidar/docs/images/plane_refinement/room_60s_trajectory.png)
 
-*Trajectory error before and after.* The position error falls from 1.8 to 1.2 mm
-RMS and the rotation error from 0.068° to 0.023°.
+*Trajectory error before and after.*
 
-![Labels with a moving box](lidar/docs/images/plane_refinement/moving_box_30s_labels.png)
+![Reconstruction, 60 s room](lidar/docs/images/plane_refinement/room_60s_reconstruction.png)
 
-*Labels in a 30 s room where a box slides past the back wall.* About half of the
-box is labelled dynamic (right). The volume it sweeps ends in non-planar voxels
-(middle), where the motion check finds only a small part so far; 2% of the box
-is left as a surface. Some faces of the fixed furniture are also labelled
+*Reconstruction.* Planes in grey; in orange, the returns that fit no plane, mostly
+edges and the round column.
+
+#### 30 s room with a moving box
+
+A box slides along one wall at 0.5 m/s. To generate the recording, pass
+`twinlidar synthetic` a `--config` file with `duration_s: 30.0` and
+`faults: {moving_object: true}`.
+
+![Plane model, moving box](lidar/docs/images/plane_refinement/moving_box_30s_planes.png)
+
+*Plane model.* The box itself is gone: only 2% of its returns are left in planes.
+The floor under its path is patchy and thicker.
+
+![Trajectory error, moving box](lidar/docs/images/plane_refinement/moving_box_30s_trajectory.png)
+
+*Trajectory error before and after.*
+
+![Reconstruction, moving box](lidar/docs/images/plane_refinement/moving_box_30s_reconstruction.png)
+
+*Reconstruction.* The volume the box swept is still there in orange. About half of
+its returns fit no plane, and the motion check does not yet recognise them as
+moving, so meshing would receive them.
+
+![Labels, moving box](lidar/docs/images/plane_refinement/moving_box_30s_labels.png)
+
+*Labels.* 43% of the box is labelled dynamic, mostly its front face (right), and
+52% non-planar (middle). Some faces of the fixed furniture are also labelled
 dynamic.

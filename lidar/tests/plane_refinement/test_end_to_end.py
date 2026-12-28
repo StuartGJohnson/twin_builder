@@ -18,7 +18,7 @@ from twinlidar.init.config import load_init_config
 from twinlidar.init.session import load_session
 from twinlidar.init.stage import run_init_stage
 from twinlidar.plane_refinement.config import load_plane_refinement_config
-from twinlidar.plane_refinement.plots import trajectory_error, write_plots
+from twinlidar.plane_refinement.plots import surface_error, trajectory_error, write_plots
 from twinlidar.plane_refinement.refine import (
     DYNAMIC,
     LABELS,
@@ -203,6 +203,13 @@ def test_room_from_the_initialiser(
     for d, truth in ((tmp_path / "a", truth_file), (tmp_path / "b", None)):
         for f in write_plots(d, inp, res, cfg, noise, truth):
             assert f.stat().st_size > 10_000, f
+
+    # Reconstruction: nearly all planes lie on the true surfaces.
+    names = ("x_world", "y_world", "z_world")
+    points = s / "truth" / "points.parquet"
+    x_true = np.stack([read_column(points, c).astype(np.float64) for c in names], axis=1)
+    off = surface_error(res, _truth(s).spline, x_true, everything)
+    assert float(np.nanmedian(off)) < 2e-3
 
 
 @pytest.mark.xfail(
