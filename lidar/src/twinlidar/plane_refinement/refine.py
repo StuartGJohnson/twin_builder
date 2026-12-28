@@ -91,6 +91,7 @@ class RoundRecord:
         leaves: planar leaves.
         flagged: flagged leaves (of this round's vote; 0 without a vote).
         dynamic: returns withheld as dynamic.
+        misplaced: segments withheld since the last vote.
         terms: returns in the inner solve.
         gated: fraction of returns in unflagged leaves that the gate rejected.
         rms_m: median surface thickness over leaves (m), before the solve.
@@ -109,6 +110,7 @@ class RoundRecord:
     leaves: int
     flagged: int
     dynamic: int
+    misplaced: tuple[int, ...]
     terms: int
     gated: float
     rms_m: float
@@ -138,11 +140,10 @@ class RefinementResult:
             ``index``.
         label: per return of the *session*, one of the label constants, shape (N,).
         votes: final free-space votes, against ``vote_map``.
-        vote_map: plane map of all placed returns that the final votes were taken on.
-        verdict: what the last vote said about each segment (misplaced ones excluded).
-        misplaced: segments to send back to Chapter 6, shape (J,).
-        misplaced_verdict: per misplaced segment, (q_S, leaves owned, flagged ones) at
-            the vote that found it.
+        vote_map: plane map that the final votes were taken on, without misplaced returns.
+        verdict: what the last vote said about each segment, on the map of all returns.
+        misplaced: segments that the last vote found misplaced, to send back to Chapter 6,
+            shape (J,).
     """
 
     state: State
@@ -157,7 +158,6 @@ class RefinementResult:
     vote_map: PlaneMap
     verdict: SegmentVerdict
     misplaced: Bool[np.ndarray, " J"]
-    misplaced_verdict: dict[int, tuple[float, int, int]]
 
 
 def rotation_excitation(imu: ImuSamples, gyro_bias: Float64[np.ndarray, "3"]) -> float:
@@ -295,33 +295,29 @@ def refine_planes(
 
     dynamic = np.zeros(m, dtype=bool)
     misplaced = np.zeros(segments.n, dtype=bool)
-    found: dict[int, tuple[float, int, int]] = {}
 
     def withheld() -> Bool[np.ndarray, " M"]:
         return (seg >= 0) & misplaced[np.maximum(seg, 0)] if segments.n else np.zeros(m, bool)
 
+    def ballot(rays: Rays, root_m: float) -> tuple[PlaneMap, Votes]:
+        """Votes on the map of all returns that are not withheld."""
+        use = ~withheld()
+        pmap = build_leaves(rays, use, root_m, cfg.voxels, noise)
+        rays_in = ray_index[use[ray_index]]
+        return pmap, free_space_votes(
+            pmap, rays, rays_in, cfg.free_space, noise, cfg.voxels.grid_offset_m
+        )
+
     def vote(rays: Rays, root_m: float) -> tuple[PlaneMap, Votes, SegmentVerdict]:
-        """Votes on the map of all returns but misplaced ones; repeats if a segment falls."""
-        while True:
-            out = withheld()
-            pmap = build_leaves(rays, ~out, root_m, cfg.voxels, noise)
-            rays_in = ray_index[~out[ray_index]]
-            votes = free_space_votes(
-                pmap, rays, rays_in, cfg.free_space, noise, cfg.voxels.grid_offset_m
-            )
-            verdict = judge_segments(
-                pmap.leaf, seg, votes.flagged, max(segments.n, 1), cfg.free_space
-            )
-            bad = np.flatnonzero(verdict.misplaced)
-            if segments.n == 0 or bad.shape[0] == 0:
-                return pmap, votes, verdict
-            for j in bad.tolist():
-                misplaced[j] = True
-                found[j] = (
-                    float(verdict.share[j]),
-                    int(verdict.owned[j]),
-                    int(verdict.owned_flagged[j]),
-                )
+        """Judge every segment afresh on the map of all returns. If any is misplaced, vote
+        again without them: their planes hide, and their rays flag, true surfaces."""
+        misplaced[:] = False
+        pmap, votes = ballot(rays, root_m)
+        verdict = judge_segments(pmap.leaf, seg, votes.flagged, max(segments.n, 1), cfg.free_space)
+        misplaced[:] = verdict.misplaced[: segments.n]
+        if misplaced.any():
+            pmap, votes = ballot(rays, root_m)
+        return pmap, votes, verdict
 
     rounds: list[RoundRecord] = []
     converged: list[bool] = []
@@ -371,6 +367,7 @@ def refine_planes(
                 leaves=pmap.n_leaves,
                 flagged=int(np.count_nonzero(flagged)),
                 dynamic=int(np.count_nonzero(dynamic)),
+                misplaced=tuple(np.flatnonzero(misplaced).tolist()),
                 terms=terms.n,
                 gated=n_out / max(n_out + int(np.count_nonzero(assoc.inlier)), 1),
                 rms_m=float(np.median(pmap.rms)),
@@ -422,5 +419,4 @@ def refine_planes(
         vote_map=vote_map,
         verdict=verdict,
         misplaced=misplaced,
-        misplaced_verdict=found,
     )

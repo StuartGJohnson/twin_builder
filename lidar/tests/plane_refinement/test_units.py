@@ -323,7 +323,7 @@ def test_votes_count_hits_from_the_ray_subsample() -> None:
 
 
 def test_judge_segments_needs_both_conditions() -> None:
-    """Misplaced: q_S > 0.25 of the flagged returns, and g_S > 0.25 of the leaves in which
+    """Misplaced: q_S > 0.4 of the flagged returns, and g_S > 0.25 of the leaves in which
     the segment holds most of the returns flagged."""
     leaf = np.repeat(np.arange(10), 10).astype(np.int64)
     seg = np.repeat([0] * 4 + [1] * 6, 10).astype(np.int64)

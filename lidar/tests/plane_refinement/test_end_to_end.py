@@ -194,10 +194,10 @@ def _smooth_noise(n: int, rng: np.random.Generator) -> Float64[np.ndarray, "n 3"
     return e / float(np.sqrt(np.einsum("ni,ni->", e, e) / n))
 
 
-def _degrade(s: Path, tr: Trajectory) -> RefinementInput:
+def _degrade(s: Path, tr: Trajectory, seed: int = 0) -> RefinementInput:
     """Add a smooth error of 2 cm and 0.2 deg RMS that grows over 2 s from 0 at knot 0,
     which the gauge fixes."""
-    sp, rng = tr.spline, np.random.default_rng(0)
+    sp, rng = tr.spline, np.random.default_rng(seed)
     fade = np.minimum(np.arange(sp.n_knots) / 40.0, 1.0)[:, None]
     r = sp.r @ so3_exp(np.radians(0.2) * fade * _smooth_noise(sp.n_knots, rng))
     p = sp.p + 0.02 * fade * _smooth_noise(sp.n_knots, rng)
@@ -242,29 +242,24 @@ def test_room_is_no_worse_than_the_input(pipeline: Pipeline, scene: str, start: 
     _check_no_worse(pipeline.case(scene, start))
 
 
-@pytest.mark.parametrize(
-    ("scene", "start"),
-    [
-        ("room", "init"),
-        ("room", "consistency"),
-        pytest.param(
-            "room",
-            "degraded",
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="open spec point: the first vote, before any solve, sees the 2 cm error as "
-                "ghosts and withholds two healthy segments for good",
-            ),
-        ),
-        ("box", "init"),
-        ("box", "consistency"),
-        ("box", "degraded"),
-    ],
-)
-def test_no_healthy_segment_is_withheld(pipeline: Pipeline, scene: str, start: str) -> None:
-    """Without a ghost, no segment is misplaced (sec:fs-votes)."""
+@SCENES
+@pytest.mark.parametrize("start", ["init", "consistency", "degraded"])
+def test_no_healthy_segment_is_misplaced(pipeline: Pipeline, scene: str, start: str) -> None:
+    """Without a ghost, the last vote finds no segment misplaced (sec:fs-votes)."""
     c = pipeline.case(scene, start)
-    assert not c.res.misplaced.any(), c.res.misplaced_verdict
+    assert not c.res.misplaced.any(), c.res.verdict
+
+
+def test_withheld_segment_rejoins(pipeline: Pipeline) -> None:
+    """A healthy segment that the first vote takes for a ghost, before any solve, is judged
+    afresh and rejoins (sec:fs-votes). This error seed provokes it."""
+    s, tr = pipeline.trajectory("room", "consistency")
+    inp = _degrade(s, tr, seed=2)
+    c = Case(s, inp, _refine(inp))
+    assert c.res.rounds[0].misplaced, "the seed no longer provokes a false verdict"
+    assert not c.res.misplaced.any()
+    _check_converged(c)
+    _check_no_worse(c)
 
 
 def test_moving_box_does_not_survive_as_a_surface(pipeline: Pipeline) -> None:

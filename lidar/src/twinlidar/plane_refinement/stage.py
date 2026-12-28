@@ -158,8 +158,13 @@ def write_outputs(
                 name: int(np.count_nonzero(res.label == i)) for i, name in enumerate(LABELS)
             },
             "misplaced_segments": [
-                {"segment": j, "share": share, "owned_planes": owned, "flagged_planes": fl}
-                for j, (share, owned, fl) in sorted(res.misplaced_verdict.items())
+                {
+                    "segment": j,
+                    "share": float(res.verdict.share[j]),
+                    "owned_planes": int(res.verdict.owned[j]),
+                    "flagged_planes": int(res.verdict.owned_flagged[j]),
+                }
+                for j in np.flatnonzero(res.misplaced).tolist()
             ],
             "calibration": {
                 "excitation_rad2_s": res.excitation_rad2_s,
@@ -168,7 +173,7 @@ def write_outputs(
                 "delta_lb_s": s.delta_lb_s,
                 "p_bl_change_m": (s.t_bl[:3, 3] - inp.initial.t_bl[:3, 3]).tolist(),
             },
-            "rounds": [asdict(r) for r in res.rounds],
+            "rounds": [asdict(r) | {"misplaced": list(r.misplaced)} for r in res.rounds],
             "seconds": round(seconds, 1),
         },
     )

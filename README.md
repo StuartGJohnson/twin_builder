@@ -123,7 +123,8 @@ trajectory until it is:
 3. It repeats this with 2 m, 1 m and 0.5 m voxels.
 4. Every second round it looks for surfaces that other rays saw through. Those
    returns are labelled dynamic, or, if they come mostly from one trajectory
-   segment, that segment is withheld and reported as misplaced.
+   segment, that segment is withheld until the next check, which judges it
+   afresh. Segments that fail the last check are reported as misplaced.
 
 ```
 twinlidar plane-refinement <session_dir> [--plots <png_dir>]
@@ -153,14 +154,18 @@ What the synthetic tests have shown so far:
 * **A moving object barely affects the trajectory**, because only returns on planes
   steer it. It does stay in the reconstruction (below).
 * **A misplaced trajectory segment is found and withheld.** A segment put in the
-  wrong place on purpose was caught at the first check, with and without the
-  moving box, and no other segment was withheld in those runs.
+  wrong place on purpose failed every check, with and without the moving box, and
+  no other segment was withheld in those runs.
+* **A poor start can look like a misplaced segment, but only at first.** With 2 cm
+  and 0.2° of error added on purpose, the first check withheld a good segment in
+  two of six runs. The next check let it back in, and none was withheld at the end.
 * **The tilt of the whole map is a separate matter.** Returns from a room cannot
   show that the map is tilted as a whole; only gravity and the accelerometer can.
   It grows slightly here but stays far below the 0.2° limit.
 
-Still open: when the start is poor (2 cm and 0.2° of error added on purpose),
-the first check can mistake good segments for misplaced ones and withhold them.
+Still open: with the moving box, the misplaced segment held 47% of the suspect
+returns at one check, close to the 40% limit. Two misplaced segments in one
+recording have not been tested.
 
 #### 60 s room
 
